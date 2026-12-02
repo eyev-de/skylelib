@@ -183,6 +183,16 @@
 
 ### Fixed
 
+- iOS crash (`EXC_BAD_ACCESS` in `on_video_adapter`) on truncated or corrupted
+  video frames: the grayscale/BGR/BGRA to RGBA conversion read `width * height`
+  pixels from the frame header without checking the actual payload size. The
+  iOS bridge and the shared fan-out adapter (macOS/Windows/Linux/Android) now
+  drop frames whose payload is shorter than the header promises, and
+  `skyle_parse_video_response` rejects them up front (needs the skylelib release
+  with the parser check for that part; the adapter checks work on their own).
+  The iOS bridge also no longer holds the callback mutex during the RGBA
+  conversion, so gaze callbacks are not stalled by a video frame.
+
 - iOS: a dead EASession no longer leaves the link stuck in `linkSynced`. Push
   mode has no heartbeat, so an `errorOccurred` / `endEncountered` event on the
   session's input or output stream (accessory still attached) used to be only

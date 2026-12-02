@@ -283,73 +283,112 @@ static void on_error_adapter(skyle_client* client, skyle_result error, const cha
     pthread_mutex_unlock(&ctx->callback_mutex);
 }
 
+/**
+ * True when the frame carries enough pixel bytes for the RGBA conversion below
+ * to stay in bounds. width/height/channels come from the frame header, so a
+ * truncated or corrupted frame can promise more pixels than pixel_data holds.
+ * Channels 1/3/4 read pixel_count * channels bytes; any other channel count
+ * falls back to src[i % pixel_data_length] and only needs a non-empty buffer.
+ */
+static bool video_frame_is_consistent(const skyle_video_response* video, uint32_t pixel_count) {
+    uint64_t needed;
+    switch (video->channels) {
+        case 1: needed = (uint64_t)pixel_count * 1; break;
+        case 3: needed = (uint64_t)pixel_count * 3; break;
+        case 4: needed = (uint64_t)pixel_count * 4; break;
+        default: needed = 1; break;
+    }
+    return (uint64_t)video->pixel_data_length >= needed;
+}
+
 static void on_video_adapter(skyle_client* client, const skyle_video_response* video,
                               void* user_data) {
     (void)client;
     bridge_context* ctx = (bridge_context*)user_data;
     if (!ctx || !video || !video->pixel_data) return;
 
+    // Snapshot the callback under the lock, then convert WITHOUT holding it:
+    // the conversion of a full frame is slow and would otherwise stall
+    // on_gaze_adapter (main thread) on the same mutex.
     pthread_mutex_lock(&ctx->callback_mutex);
-    if (ctx->dart_callbacks.on_video) {
-        // Convert to RGBA in C (compiler auto-vectorises) so Dart receives
-        // ready-to-display pixels with no per-pixel loop on the UI thread.
-        // The heap-allocated buffer is owned by Dart (freed via NativeFinalizer).
-        const uint32_t pixel_count = (uint32_t)video->width * (uint32_t)video->height;
-        // Use uint64_t to detect overflow before casting: pixel_count * 4 can
-        // silently overflow uint32_t when width/height contain garbage values
-        // from a corrupted or partially-assembled frame (e.g. during shutdown).
-        // 64 MB is a generous upper bound (640x480 RGBA = ~1.2 MB).
-        const uint64_t rgba_size_64 = (uint64_t)pixel_count * 4;
-        if (pixel_count == 0 || rgba_size_64 > (64u * 1024u * 1024u)) {
-            pthread_mutex_unlock(&ctx->callback_mutex);
-            return;
-        }
-        const uint32_t rgba_size = (uint32_t)rgba_size_64;
-        uint8_t* rgba = (uint8_t*)malloc(rgba_size);
-        if (rgba) {
-            const uint8_t* src = video->pixel_data;
-            switch (video->channels) {
-                case 1: // Grayscale -> RGBA
-                    for (uint32_t i = 0; i < pixel_count; i++) {
-                        const uint8_t v = src[i];
-                        rgba[i * 4]     = v;
-                        rgba[i * 4 + 1] = v;
-                        rgba[i * 4 + 2] = v;
-                        rgba[i * 4 + 3] = 255;
-                    }
-                    break;
-                case 3: // BGR -> RGBA
-                    for (uint32_t i = 0; i < pixel_count; i++) {
-                        rgba[i * 4]     = src[i * 3 + 2];
-                        rgba[i * 4 + 1] = src[i * 3 + 1];
-                        rgba[i * 4 + 2] = src[i * 3];
-                        rgba[i * 4 + 3] = 255;
-                    }
-                    break;
-                case 4: // BGRA -> RGBA
-                    for (uint32_t i = 0; i < pixel_count; i++) {
-                        rgba[i * 4]     = src[i * 4 + 2];
-                        rgba[i * 4 + 1] = src[i * 4 + 1];
-                        rgba[i * 4 + 2] = src[i * 4];
-                        rgba[i * 4 + 3] = src[i * 4 + 3];
-                    }
-                    break;
-                default: // Fallback: treat as grayscale
-                    for (uint32_t i = 0; i < pixel_count; i++) {
-                        const uint8_t v = src[i % video->pixel_data_length];
-                        rgba[i * 4]     = v;
-                        rgba[i * 4 + 1] = v;
-                        rgba[i * 4 + 2] = v;
-                        rgba[i * 4 + 3] = 255;
-                    }
-                    break;
-            }
-            ctx->dart_callbacks.on_video(rgba, rgba_size,
-                                         video->width, video->height, 4,
-                                         ctx->dart_callbacks.user_data);
-        }
-    }
+    dart_video_callback on_video = ctx->dart_callbacks.on_video;
+    void* cb_user_data = ctx->dart_callbacks.user_data;
     pthread_mutex_unlock(&ctx->callback_mutex);
+    if (!on_video) return;
+
+    // Convert to RGBA in C (compiler auto-vectorises) so Dart receives
+    // ready-to-display pixels with no per-pixel loop on the UI thread.
+    // The heap-allocated buffer is owned by Dart (freed via NativeFinalizer).
+    const uint32_t pixel_count = (uint32_t)video->width * (uint32_t)video->height;
+    // Use uint64_t to detect overflow before casting: pixel_count * 4 can
+    // silently overflow uint32_t when width/height contain garbage values
+    // from a corrupted or partially-assembled frame (e.g. during shutdown).
+    // 64 MB is a generous upper bound (640x480 RGBA = ~1.2 MB).
+    const uint64_t rgba_size_64 = (uint64_t)pixel_count * 4;
+    if (pixel_count == 0 || rgba_size_64 > (64u * 1024u * 1024u)) return;
+    // Drop frames whose header promises more pixels than the payload holds
+    // (truncated / corrupted): the conversion would read past pixel_data.
+    if (!video_frame_is_consistent(video, pixel_count)) {
+        LOGE("on_video_adapter: dropping inconsistent frame %ux%u ch=%u (payload %u bytes)",
+             (unsigned)video->width, (unsigned)video->height,
+             (unsigned)video->channels, (unsigned)video->pixel_data_length);
+        return;
+    }
+    const uint32_t rgba_size = (uint32_t)rgba_size_64;
+    uint8_t* rgba = (uint8_t*)malloc(rgba_size);
+    if (!rgba) return;
+
+    const uint8_t* src = video->pixel_data;
+    switch (video->channels) {
+        case 1: // Grayscale -> RGBA
+            for (uint32_t i = 0; i < pixel_count; i++) {
+                const uint8_t v = src[i];
+                rgba[i * 4]     = v;
+                rgba[i * 4 + 1] = v;
+                rgba[i * 4 + 2] = v;
+                rgba[i * 4 + 3] = 255;
+            }
+            break;
+        case 3: // BGR -> RGBA
+            for (uint32_t i = 0; i < pixel_count; i++) {
+                rgba[i * 4]     = src[i * 3 + 2];
+                rgba[i * 4 + 1] = src[i * 3 + 1];
+                rgba[i * 4 + 2] = src[i * 3];
+                rgba[i * 4 + 3] = 255;
+            }
+            break;
+        case 4: // BGRA -> RGBA
+            for (uint32_t i = 0; i < pixel_count; i++) {
+                rgba[i * 4]     = src[i * 4 + 2];
+                rgba[i * 4 + 1] = src[i * 4 + 1];
+                rgba[i * 4 + 2] = src[i * 4];
+                rgba[i * 4 + 3] = src[i * 4 + 3];
+            }
+            break;
+        default: // Fallback: treat as grayscale
+            for (uint32_t i = 0; i < pixel_count; i++) {
+                const uint8_t v = src[i % video->pixel_data_length];
+                rgba[i * 4]     = v;
+                rgba[i * 4 + 1] = v;
+                rgba[i * 4 + 2] = v;
+                rgba[i * 4 + 3] = 255;
+            }
+            break;
+    }
+
+    // Invoke under the lock again: flutter_skyle_clear_callbacks zeroes the
+    // table under this mutex and the Dart NativeCallable is closed right after
+    // it returns, so a snapshotted pointer must never be called after unlock.
+    // Re-check that the callback is still the one we converted for.
+    pthread_mutex_lock(&ctx->callback_mutex);
+    if (ctx->dart_callbacks.on_video == on_video &&
+        ctx->dart_callbacks.user_data == cb_user_data) {
+        on_video(rgba, rgba_size, video->width, video->height, 4, cb_user_data);
+        pthread_mutex_unlock(&ctx->callback_mutex);
+    } else {
+        pthread_mutex_unlock(&ctx->callback_mutex);
+        free(rgba);  // Callback cleared/replaced meanwhile; Dart never saw the buffer
+    }
 }
 
 static void on_file_status_adapter(skyle_client* client,

@@ -334,6 +334,24 @@ static void on_error_adapter(skyle_client* client, skyle_result error, const cha
 }
 
 /**
+ * True when the frame carries enough pixel bytes for the RGBA conversion below
+ * to stay in bounds. width/height/channels come from the frame header, so a
+ * truncated or corrupted frame can promise more pixels than pixel_data holds.
+ * Channels 1/3/4 read pixel_count * channels bytes; any other channel count
+ * falls back to src[i % pixel_data_length] and only needs a non-empty buffer.
+ */
+static bool video_frame_is_consistent(const skyle_video_response* video, uint32_t pixel_count) {
+    uint64_t needed;
+    switch (video->channels) {
+        case 1: needed = (uint64_t)pixel_count * 1; break;
+        case 3: needed = (uint64_t)pixel_count * 3; break;
+        case 4: needed = (uint64_t)pixel_count * 4; break;
+        default: needed = 1; break;
+    }
+    return (uint64_t)video->pixel_data_length >= needed;
+}
+
+/**
  * Video frame callback adapter
  * Called directly from I/O thread when a chunked transfer completes.
  * Data pointer is only valid during this callback.
@@ -370,6 +388,12 @@ static void on_video_adapter(skyle_client* client, const skyle_video_response* v
     const uint32_t pixel_count = (uint32_t)video->width * (uint32_t)video->height;
     const uint64_t rgba_size_64 = (uint64_t)pixel_count * 4;
     if (pixel_count == 0 || rgba_size_64 > (64u * 1024u * 1024u)) {
+        FANOUT_UNLOCK();
+        return;
+    }
+    // Drop frames whose header promises more pixels than the payload holds
+    // (truncated / corrupted): the conversion would read past pixel_data.
+    if (!video_frame_is_consistent(video, pixel_count)) {
         FANOUT_UNLOCK();
         return;
     }
