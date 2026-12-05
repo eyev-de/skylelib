@@ -7,7 +7,6 @@
   so the close + reopen recovery can be verified on a device without
   unplugging the tracker. Returns false on other platforms or without a
   session. Method channel call `debugSimulateTransportFailure`.
-
 - Device-initiated calibration aborts reach Dart: the callback struct gains
   `on_calibration_aborted` (appended after `on_host_state`, ABI order shared by
   `native/fanout/flutter_skyle_fanout.h`, the darwin iOS copy and
@@ -205,6 +204,30 @@
   engine detach and app termination. `OutputStreamManager` reports its failure
   to the plugin and exposes `hasFailed` / `isWritable`; `transportWrite`
   returns -1 for a failed or closed writer instead of reporting success.
+- iOS: the EASession streams no longer run on the main thread. Their delegate events, the
+  reads that feed the parser and the writer's space events run on a dedicated stream I/O
+  thread (`StreamIOThread`); `flutter_skyle_process_data` is serialized against `destroy`.
+  iOS gives an accessory no backpressure: iAP2 packets are acknowledged on arrival, and when
+  the app leaves its EA socket unread for ~40 ms `accessoryd` discards the data and only logs
+  `send() failed ... errno=35`. With the reads on the main thread (which also runs Dart), every
+  UI stall longer than that lost device data - calibration messages included.
+- Requests to the eye tracker (calibration commands, heartbeat, ...) were dropped
+  by the device under heavy inbound traffic. Every ACK-only
+  packet consumed a link sequence number, so the 8-bit counter wrapped and a request
+  could reuse the number of one of the device's last 8 EAP packets, which the device
+  discards as a retransmission. ACK-only packets now repeat the last number (iAP2).
+  Measured on macOS under full inbound load: about 2 lost heartbeats per minute
+  before, none in 120 s after.
+
+- Messages from the eye tracker (e.g. calibration) were silently lost under heavy
+  traffic. The bulk IN read was cancelled after its 5 ms
+  poll timeout even when a multi-USB-packet link packet was half received; the
+  bytes were discarded and the device never retransmits. Android (API 26+) now keeps
+  one `UsbRequest` queued across reads and Windows one overlapped `WinUsb_ReadPipe`
+  (pipe timeout 0), so the timeout only bounds the wait and never cancels a
+  transfer (macOS: IOKit completion timeout 100 ms). The client also logs link
+  sequence gaps (`Link packets lost: ...`), which mean lost packets.
+
 - Skyle Link hub: file transfers from hub clients lost chunks. Forwarded
   StartFile/FileData/EndFile frames went through the 32-slot priority send
   ring, which dropped 4 KB chunks whenever the USB writer stalled for a few

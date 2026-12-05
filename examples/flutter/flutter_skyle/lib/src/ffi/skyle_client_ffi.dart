@@ -13,6 +13,8 @@ import 'package:flutter/services.dart';
 import 'skyle_client_bindings.dart';
 import 'ffi_structs.dart';
 import '../models/models.dart';
+import '../models/recording/recording_data.dart';
+import '../models/recording/recording_status.dart';
 
 /// FFI wrapper for the native Skyle client
 /// Handles native library loading, callback registration, and memory management
@@ -78,6 +80,17 @@ class SkyleClientFfi {
   NativeCallable<DartLinkClientCallback>? _linkClientCallable;
   NativeCallable<DartHostStateCallback>? _hostStateCallable;
 
+  // Survey recording: a separate per-engine native subscription (not part of FlutterSkyleCallbacks), held while at
+  // least one of the recording streams has a listener. The callables live as long as this instance (closed in
+  // _cleanup, after the native removal): a data message already posted to a closed listener callable is dropped and
+  // its native buffer would never be freed, so re-subscribing only re-registers the same function pointers.
+  NativeCallable<DartRecordingDataCallback>? _recordingDataCallable;
+  NativeCallable<DartRecordingStatusCallback>? _recordingStatusCallable;
+  Pointer<FlutterSkyleRecordingCallbacks>? _recordingCallbacksPtr;
+  int _recordingHandle = 0;
+  bool _recordingWantsData = false;
+  bool _recordingWantsStatus = false;
+
   // Stream controllers for callbacks
   final _gazeController = StreamController<GazesData>.broadcast();
   final _positioningController = StreamController<FaceData>.broadcast();
@@ -93,6 +106,14 @@ class SkyleClientFfi {
   final _hostControlController = StreamController<SkyleLinkHostControl>.broadcast();
   final _linkClientController = StreamController<SkyleLinkClientEvent>.broadcast();
   final _hostStateController = StreamController<SkyleLinkHostState>.broadcast();
+  late final _recordingDataController = StreamController<SkyleRecordingData>.broadcast(
+    onListen: _syncRecordingSubscription,
+    onCancel: _syncRecordingSubscription,
+  );
+  late final _recordingStatusController = StreamController<SkyleRecordingStatus>.broadcast(
+    onListen: _syncRecordingSubscription,
+    onCancel: _syncRecordingSubscription,
+  );
 
   // Skyle Link suspension state, mirrored from the native glue's cache so new
   // listeners can seed synchronously ([suspensionStream] only carries changes).
@@ -117,6 +138,13 @@ class SkyleClientFfi {
   Stream<ConnectionState> get stateStream => _stateController.stream;
   Stream<String> get errorStream => _errorController.stream;
   Stream<SkyleLogMessage> get logStream => _logController.stream;
+
+  /// Reassembled recording transfers (sealed envelopes, opaque). The native per-engine subscription exists while this or
+  /// [recordingStatusStream] has a listener; chunks arriving without one are dropped unallocated.
+  Stream<SkyleRecordingData> get recordingDataStream => _recordingDataController.stream;
+
+  /// Recording status (device counters + host counters), about once per second while recording.
+  Stream<SkyleRecordingStatus> get recordingStatusStream => _recordingStatusController.stream;
 
   /// Current connection state read synchronously from the native client.
   /// Needed because [stateStream] only carries transitions: after an in-process
@@ -668,6 +696,7 @@ class SkyleClientFfi {
       _emitLog(LogLevel.debug, 'SkyleClientFfi', 'Already destroyed, skipping');
       return;
     }
+    _unsubscribeRecording();
     _isDestroyed = true;
 
     _emitLog(LogLevel.information, 'SkyleClientFfi', 'destroy() called - starting cleanup');
@@ -777,6 +806,7 @@ class SkyleClientFfi {
     _hostControlCallable = null;
     _linkClientCallable = null;
     _hostStateCallable = null;
+    _releaseRecordingCallables();
     _hostStates.clear();
 
     // Close stream controllers
@@ -794,6 +824,8 @@ class SkyleClientFfi {
     _hostControlController.close();
     _linkClientController.close();
     _hostStateController.close();
+    _recordingDataController.close();
+    _recordingStatusController.close();
   }
 
   // ==========================================================================
@@ -979,6 +1011,89 @@ class SkyleClientFfi {
   int enableVideo(bool enable) {
     _checkClient();
     return _bindings!.enableVideo(_clientPtr!, enable);
+  }
+
+  /// True when the loaded native library has the recording exports and reports protocol >= 1.1.0 from the last
+  /// VersionResponse, and the client is not fed by a Skyle Link hub (the hub does not route recording in v1).
+  bool get supportsRecording {
+    final supports = _bindings?.supportsRecording;
+    final clientPtr = _clientPtr;
+    if (supports == null || clientPtr == null || _isDestroyed) return false;
+    return supports(clientPtr);
+  }
+
+  /// Send one RecordingRequest (skyle_result; 0 = queued). Throws when the library lacks the export.
+  int sendRecordingRequest({
+    required bool enable,
+    required int fullFrameIntervalMs,
+    required int eyeDataRateHz,
+    required int flags,
+  }) {
+    _checkClient();
+    final send = _bindings!.sendRecordingRequest;
+    if (send == null) {
+      throw StateError('The native library does not support recording');
+    }
+    return send(_clientPtr!, enable ? 1 : 0, fullFrameIntervalMs, eyeDataRateHz, flags);
+  }
+
+  /// Align the native subscription with the listeners of the recording streams: register while either has a
+  /// listener, with only the callbacks somebody listens to (a status-only listener never triggers data copies).
+  void _syncRecordingSubscription() {
+    if (_isDestroyed) return;
+    final bindings = _bindings;
+    final clientPtr = _clientPtr;
+    final add = bindings?.addRecordingCallbacks;
+    if (bindings == null || clientPtr == null || add == null || bindings.removeRecordingCallbacks == null) return;
+
+    final wantData = _recordingDataController.hasListener;
+    final wantStatus = _recordingStatusController.hasListener;
+    if (wantData == _recordingWantsData && wantStatus == _recordingWantsStatus && (_recordingHandle != 0 || (!wantData && !wantStatus))) return;
+
+    _unsubscribeRecording();
+    if (!wantData && !wantStatus) return;
+
+    final dataCallable = _recordingDataCallable ??= NativeCallable<DartRecordingDataCallback>.listener(_onRecordingDataCallback);
+    final statusCallable = _recordingStatusCallable ??= NativeCallable<DartRecordingStatusCallback>.listener(_onRecordingStatusCallback);
+    final callbacks = _recordingCallbacksPtr ??= calloc<FlutterSkyleRecordingCallbacks>();
+    callbacks.ref
+      ..onData = wantData ? dataCallable.nativeFunction : nullptr
+      ..onStatus = wantStatus ? statusCallable.nativeFunction : nullptr
+      ..userData = nullptr;
+
+    final handle = add(clientPtr, callbacks, _engineToken());
+    if (handle <= 0) {
+      _emitLog(LogLevel.error, 'SkyleClientFfi', 'Recording subscription failed (error: $handle)');
+      return;
+    }
+    _recordingHandle = handle;
+    _recordingWantsData = wantData;
+    _recordingWantsStatus = wantStatus;
+  }
+
+  void _unsubscribeRecording() {
+    final handle = _recordingHandle;
+    final clientPtr = _clientPtr;
+    if (handle != 0 && clientPtr != null) {
+      // Synchronized with the native dispatch: once this returns, the callables can no longer be invoked.
+      _bindings?.removeRecordingCallbacks?.call(clientPtr, handle);
+    }
+    _recordingHandle = 0;
+    _recordingWantsData = false;
+    _recordingWantsStatus = false;
+  }
+
+  /// Close the recording callables for good (instance teardown, after the native removal).
+  void _releaseRecordingCallables() {
+    _recordingDataCallable?.close();
+    _recordingStatusCallable?.close();
+    _recordingDataCallable = null;
+    _recordingStatusCallable = null;
+    final callbacks = _recordingCallbacksPtr;
+    if (callbacks != null) {
+      calloc.free(callbacks);
+      _recordingCallbacksPtr = null;
+    }
   }
 
   int enableLogging(bool enable) {
@@ -1274,6 +1389,38 @@ class SkyleClientFfi {
     } catch (e) {
       _emitLog(LogLevel.error, 'SkyleClientFfi', 'Error parsing video frame: $e');
       _nativeFree(data.cast());
+    }
+  }
+
+  static void _onRecordingDataCallback(int kind, int transferId, Pointer<Uint8> data, int length, Pointer<Void> userData) {
+    final instance = _instance;
+    final finalizer = _bindings?.recordingFreeFinalizer;
+    final freeNow = _bindings?.recordingFree;
+    final controller = instance?._recordingDataController;
+    if (instance == null || finalizer == null || freeNow == null || controller == null || controller.isClosed || !controller.hasListener) {
+      // Nobody can take ownership: release the bridge buffer right away.
+      _bindings?.recordingFree?.call(data.cast());
+      return;
+    }
+    final SkyleRecordingData transfer;
+    try {
+      transfer = SkyleRecordingData.fromNative(kindValue: kind, transferId: transferId, data: data, length: length, freeFunction: finalizer, freeNow: freeNow);
+    } catch (e) {
+      // fromNative frees the buffer itself when it throws
+      _emitLog(LogLevel.error, 'SkyleClientFfi', 'Error reading recording transfer (kind $kind): $e');
+      return;
+    }
+    controller.add(transfer);
+  }
+
+
+  static void _onRecordingStatusCallback(FlutterSkyleRecordingStatus status, Pointer<Void> userData) {
+    final instance = _instance;
+    if (instance == null || instance._recordingStatusController.isClosed) return;
+    try {
+      instance._recordingStatusController.add(SkyleRecordingStatus.fromNative(status));
+    } catch (e) {
+      _emitLog(LogLevel.error, 'SkyleClientFfi', 'Error parsing recording status: $e');
     }
   }
 

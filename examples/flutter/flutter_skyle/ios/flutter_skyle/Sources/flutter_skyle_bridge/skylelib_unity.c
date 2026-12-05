@@ -16,4 +16,5 @@
  */
 
 #include "../../../../darwin/Classes/flutter_skyle_bridge_apple.c"
+#include "../../../../native/fanout/flutter_skyle_recording_fanout.c"
 #include "../../../../native/link/flutter_skyle_link_glue.c"

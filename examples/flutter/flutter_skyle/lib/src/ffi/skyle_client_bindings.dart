@@ -106,6 +106,23 @@ final class FlutterSkyleCallbacks extends Struct {
 }
 
 // =============================================================================
+// Survey recording (native/fanout/flutter_skyle_recording_fanout.h). A separate
+// subscriber table, NOT a field of FlutterSkyleCallbacks.
+// =============================================================================
+
+// One reassembled transfer (a sealed envelope, opaque): `length` bytes at `data`, bridge-allocated and owned by Dart; free
+// it with flutter_skyle_recording_free (the finalizer of SkyleRecordingData).
+typedef DartRecordingDataCallback = Void Function(Uint8 kind, Uint16 transferId, Pointer<Uint8> data, Uint32 length, Pointer<Void> userData);
+
+typedef DartRecordingStatusCallback = Void Function(FlutterSkyleRecordingStatus status, Pointer<Void> userData);
+
+final class FlutterSkyleRecordingCallbacks extends Struct {
+  external Pointer<NativeFunction<DartRecordingDataCallback>> onData;
+  external Pointer<NativeFunction<DartRecordingStatusCallback>> onStatus;
+  external Pointer<Void> userData;
+}
+
+// =============================================================================
 // C Function Signatures
 // =============================================================================
 
@@ -196,6 +213,35 @@ typedef FlutterSkyleGetState = int Function(Pointer<SkyleClientNative> client);
 
 typedef FlutterSkyleGetLastErrorNative = Pointer<Utf8> Function(Pointer<SkyleClientNative> client);
 typedef FlutterSkyleGetLastError = Pointer<Utf8> Function(Pointer<SkyleClientNative> client);
+
+// Survey recording
+typedef FlutterSkyleAddRecordingCallbacksNative = Int64 Function(
+  Pointer<SkyleClientNative> client,
+  Pointer<FlutterSkyleRecordingCallbacks> callbacks,
+  Int64 engineToken,
+);
+typedef FlutterSkyleAddRecordingCallbacks = int Function(Pointer<SkyleClientNative> client, Pointer<FlutterSkyleRecordingCallbacks> callbacks, int engineToken);
+
+typedef FlutterSkyleRemoveRecordingCallbacksNative = Int32 Function(Pointer<SkyleClientNative> client, Int64 handle);
+typedef FlutterSkyleRemoveRecordingCallbacks = int Function(Pointer<SkyleClientNative> client, int handle);
+
+typedef FlutterSkyleSendRecordingRequestNative = Int32 Function(
+  Pointer<SkyleClientNative> client,
+  Uint8 enable,
+  Uint16 fullFrameIntervalMs,
+  Uint8 eyeDataRateHz,
+  Uint8 flags,
+);
+typedef FlutterSkyleSendRecordingRequest = int Function(
+  Pointer<SkyleClientNative> client,
+  int enable,
+  int fullFrameIntervalMs,
+  int eyeDataRateHz,
+  int flags,
+);
+
+typedef FlutterSkyleSupportsRecordingNative = Bool Function(Pointer<SkyleClientNative> client);
+typedef FlutterSkyleSupportsRecording = bool Function(Pointer<SkyleClientNative> client);
 
 // Memory management (Windows: CRT free vs CoTaskMemFree mismatch)
 typedef FlutterSkyleFreeNative = Void Function(Pointer<Void> ptr);
@@ -313,6 +359,19 @@ class SkyleClientBindings {
   late final FlutterSkyleLinkPublishHostState? linkPublishHostState;
   late final FlutterSkyleLinkGetHubCapabilities? linkGetHubCapabilities;
 
+  /// Survey recording (separate lookup block: null against a shim that predates it,
+  /// which then reports recording as unsupported).
+  late final FlutterSkyleAddRecordingCallbacks? addRecordingCallbacks;
+  late final FlutterSkyleRemoveRecordingCallbacks? removeRecordingCallbacks;
+  late final FlutterSkyleSendRecordingRequest? sendRecordingRequest;
+  late final FlutterSkyleSupportsRecording? supportsRecording;
+
+  /// Frees a recording data buffer (flutter_skyle_recording_free) when it was not handed to a typed list.
+  late final FlutterSkyleFree? recordingFree;
+
+  /// flutter_skyle_recording_free as a finalizer target for SkyleRecordingData / Pointer.asTypedList.
+  late final Pointer<NativeFinalizerFunction>? recordingFreeFinalizer;
+
   /// Native function pointer for flutter_skyle_free, suitable for
   /// [NativeFinalizer] / [Pointer.asTypedList] finalizer parameter.
   late final Pointer<NativeFinalizerFunction>? nativeFreeFinalizer;
@@ -404,6 +463,25 @@ class SkyleClientBindings {
       addCallbacksEngine = _dylib.lookup<NativeFunction<FlutterSkyleAddCallbacksEngineNative>>('flutter_skyle_add_callbacks_engine').asFunction();
     } catch (_) {
       addCallbacksEngine = null;
+    }
+
+    // Survey recording (own try block: an older shim predates all of it).
+    try {
+      addRecordingCallbacks = _dylib.lookup<NativeFunction<FlutterSkyleAddRecordingCallbacksNative>>('flutter_skyle_add_recording_callbacks').asFunction();
+      removeRecordingCallbacks = _dylib
+          .lookup<NativeFunction<FlutterSkyleRemoveRecordingCallbacksNative>>('flutter_skyle_remove_recording_callbacks')
+          .asFunction();
+      sendRecordingRequest = _dylib.lookup<NativeFunction<FlutterSkyleSendRecordingRequestNative>>('flutter_skyle_send_recording_request').asFunction();
+      supportsRecording = _dylib.lookup<NativeFunction<FlutterSkyleSupportsRecordingNative>>('flutter_skyle_supports_recording').asFunction();
+      recordingFree = _dylib.lookup<NativeFunction<FlutterSkyleFreeNative>>('flutter_skyle_recording_free').asFunction();
+      recordingFreeFinalizer = _dylib.lookup<NativeFinalizerFunction>('flutter_skyle_recording_free');
+    } catch (_) {
+      addRecordingCallbacks = null;
+      removeRecordingCallbacks = null;
+      sendRecordingRequest = null;
+      supportsRecording = null;
+      recordingFree = null;
+      recordingFreeFinalizer = null;
     }
 
     // Skyle Link glue symbols - ship in every current platform shim, but stay

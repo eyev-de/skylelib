@@ -1,5 +1,6 @@
 package de.eyev.flutter_skyle
 
+import android.annotation.TargetApi
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,6 +11,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeoutException
 
 
 class UsbEndpointManager(
@@ -46,6 +49,16 @@ class UsbEndpointManager(
     private var endpointOut: UsbEndpoint? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // Bulk IN read kept pending across read() calls (API 26+, guarded by readLock):
+    // the timeout only bounds the wait and never cancels a transfer. bulkTransfer()
+    // cancels a transfer that has started but not finished within its timeout (a
+    // 4 KB link packet spans several USB packets) and discards the bytes already
+    // received, so the packet is lost and the rest arrives without a start marker.
+    private var readRequest: UsbRequest? = null
+    private var readRequestQueued = false
+    private var readByteBuffer: ByteBuffer? = null
+    private var readDataReady = false  // readByteBuffer holds completed bytes not yet handed out
+
     private val targetVendorId = 0x3729
     private val targetProductId = 0x7333
 
@@ -55,6 +68,12 @@ class UsbEndpointManager(
         // thread counts consecutive write failures and forces a reconnect,
         // instead of blocked writes stalling the link for 100ms apiece.
         private const val WRITE_TIMEOUT_MS = 20
+
+        // Bounded reap of a cancelled read URB (see dropReadRequest): libusbhost's kernel
+        // still owns the aborted transfer until requestWait() returns it, so the UsbRequest
+        // must not be closed before then. A USB abort/completion turns around in well under
+        // this; if it is exceeded (device wedged) we fall through and accept the stale URB.
+        private const val READ_REAP_TIMEOUT_MS = 200L
 
         // Manifest-grant poll: 100ms steps. 5s covers slow boots where the
         // UsbAttachActivity route needs longer before falling back to an
@@ -593,11 +612,28 @@ class UsbEndpointManager(
     private fun closeDeviceInternal() {
         // Must be called with readLock, writeLock and connectionLock held
         // (see closeDevice) so no bulkTransfer can be using the connection.
+        val request = readRequest
+        if (request != null && readRequestQueued) {
+            try {
+                request.cancel()
+            } catch (e: Exception) {
+                Log.w("UsbEndpointManager", "Error cancelling read request: ${e.message}")
+            }
+        }
         try {
             connection?.close()
         } catch (e: Exception) {
             Log.w("UsbEndpointManager", "Error closing connection: ${e.message}")
         }
+        // After the connection: closing it drops the cancelled URB in the kernel
+        try {
+            request?.close()
+        } catch (e: Exception) {
+            Log.w("UsbEndpointManager", "Error closing read request: ${e.message}")
+        }
+        readRequest = null
+        readRequestQueued = false
+        readDataReady = false
 
         // Reset all connection state
         connection = null
@@ -623,6 +659,16 @@ class UsbEndpointManager(
                 conn = connection ?: return -1
             }
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return try {
+                    queuedRead(conn, ep, buffer, timeout)
+                } catch (e: Exception) {
+                    Log.e("UsbEndpointManager", "read() exception: ${e.message}", e)
+                    dropReadRequest()
+                    -1
+                }
+            }
+
             return try {
                 val len = conn.bulkTransfer(ep, buffer, buffer.size, timeout)
                 // Android bulkTransfer returns -1 for both timeouts and actual errors.
@@ -639,6 +685,90 @@ class UsbEndpointManager(
                 -1
             }
         }
+    }
+
+    // Called with readLock held. Returns bytes copied, 0 when nothing completed within the timeout.
+    @TargetApi(Build.VERSION_CODES.O)
+    private fun queuedRead(conn: UsbDeviceConnection, ep: UsbEndpoint, buffer: ByteArray, timeout: Int): Int {
+        if (readDataReady) return drainReadBuffer(buffer)
+
+        val request = readRequest ?: UsbRequest().also {
+            if (!it.initialize(conn, ep)) {
+                it.close()
+                return if (isConnected) 0 else -1
+            }
+            readRequest = it
+        }
+
+        if (!readRequestQueued) {
+            val bytes = readByteBuffer?.takeIf { it.capacity() >= buffer.size } ?: ByteBuffer.allocateDirect(buffer.size).also { readByteBuffer = it }
+            bytes.clear()
+            bytes.limit(buffer.size)
+            if (!request.queue(bytes)) return if (isConnected) 0 else -1
+            readRequestQueued = true
+        }
+
+        val completed = try {
+            conn.requestWait(timeout.toLong())
+        } catch (e: TimeoutException) {
+            return 0  // the request stays queued for the next call
+        }
+        if (completed == null) {
+            // The wait itself failed (device gone): the request's state is unknown, start over
+            dropReadRequest()
+            return if (isConnected) 0 else -1
+        }
+        if (completed !== request) return 0  // nothing else queues requests on this connection
+
+        readRequestQueued = false
+        readByteBuffer?.flip()  // position = bytes received
+        readDataReady = true
+        return drainReadBuffer(buffer)
+    }
+
+    private fun drainReadBuffer(buffer: ByteArray): Int {
+        val bytes = readByteBuffer ?: return 0.also { readDataReady = false }
+        val n = minOf(bytes.remaining(), buffer.size)
+        bytes.get(buffer, 0, n)
+        if (!bytes.hasRemaining()) readDataReady = false
+        return n
+    }
+
+    // Called with readLock held. readRequest is only ever created on the API 26+ queuedRead path.
+    @TargetApi(Build.VERSION_CODES.O)
+    private fun dropReadRequest() {
+        val request = readRequest ?: return
+        if (readRequestQueued) {
+            try {
+                request.cancel()
+            } catch (e: Exception) {
+                Log.w("UsbEndpointManager", "Error cancelling read request: ${e.message}")
+            }
+            // cancel() only asks the kernel to abort the URB; in AOSP libusbhost the kernel still
+            // owns that URB - and the direct ByteBuffer it writes into - until it is reaped via
+            // requestWait(). Closing the UsbRequest first frees native memory the pending URB still
+            // references, so a later requestWait/kernel completion corrupts the heap (use-after-free).
+            // Reap it here with a bounded wait before close(). The connection stays open while this
+            // runs (closeDevice() can only close it under readLock, which we hold); if it is already
+            // gone the wait throws/returns and we fall through to close. closeDeviceInternal() does
+            // this implicitly by closing the connection (which discards queued URBs) before close().
+            val conn = synchronized(connectionLock) { connection }
+            if (conn != null) {
+                try {
+                    conn.requestWait(READ_REAP_TIMEOUT_MS)
+                } catch (e: Exception) {
+                    Log.w("UsbEndpointManager", "Reaping cancelled read request failed: ${e.message}")
+                }
+            }
+        }
+        try {
+            request.close()
+        } catch (e: Exception) {
+            Log.w("UsbEndpointManager", "Error closing read request: ${e.message}")
+        }
+        readRequest = null
+        readRequestQueued = false
+        readDataReady = false
     }
 
     override fun write(data: ByteArray): Int {

@@ -16,7 +16,13 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
     private let communicationProtocol = "de.eyev.eap"
     private let channel: FlutterMethodChannel
 
-    private var writer: OutputStreamManager?
+    // Read from the stream I/O thread and from whichever thread the C library sends on
+    private let stateLock = NSLock()
+    private var _writer: OutputStreamManager?
+    private var writer: OutputStreamManager? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _writer }
+        set { stateLock.lock(); _writer = newValue; stateLock.unlock() }
+    }
 
     // Dead-session recovery (see handleTransportFailure). The iOS transport is
     // push mode without a heartbeat, so the stream error / end events are the
@@ -34,7 +40,21 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
     private static let stableSessionSeconds: TimeInterval = 10
 
     // C client pointer (singleton, created by Dart FFI layer)
-    private var clientPtr: OpaquePointer?
+    private var _clientPtr: OpaquePointer?
+    private var clientPtr: OpaquePointer? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _clientPtr }
+        set { stateLock.lock(); _clientPtr = newValue; stateLock.unlock() }
+    }
+
+    // Both EASession streams live on this thread; a busy main thread must not stall the accessory link
+    private static let ioThread: StreamIOThread = {
+        let thread = StreamIOThread()
+        thread.startAndWait()
+        return thread
+    }()
+
+    // The scheduled input stream; touched on the I/O thread only
+    private var rxStream: InputStream?
 
     // Multi-engine support
     private static var isPrimaryInitialized = false
@@ -203,26 +223,36 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
         // until the session proves stable (see handleTransportFailure).
         cancelReconnect(resetBackoff: false)
 
-        if let inputStream = newSession.inputStream {
-            inputStream.delegate = self
-            inputStream.schedule(in: RunLoop.current, forMode: .default)
-            inputStream.open()
-        }
+        let io = FlutterSkylePlugin.ioThread
 
         if let outputStream = newSession.outputStream {
-            let manager = OutputStreamManager(outputStream: outputStream)
-            manager.onFailure = { [weak self] failed in
-                self?.handleTransportFailure(source: failed, reason: "output stream failed")
+            var newWriter: OutputStreamManager?
+            io.performSync { [weak self] in
+                let manager = OutputStreamManager(outputStream: outputStream, runLoop: io.runLoop)
+                manager.onFailure = { failed in
+                    self?.handleTransportFailure(source: failed, reason: "output stream failed")
+                }
+                newWriter = manager
             }
-            writer = manager
+            writer = newWriter
         }
 
-        print("[FlutterSkylePlugin] Session opened for \(accessory.name)")
-
-        // Set C client to LINK_SYNCED (EASession handles iAP2 handshake)
+        // Set C client to LINK_SYNCED (EASession handles iAP2 handshake) before the first bytes can arrive:
+        // the input stream delivers on the I/O thread as soon as it is open
         if let ptr = clientPtr {
             flutter_skyle_connect(ptr)
         }
+
+        if let inputStream = newSession.inputStream {
+            io.performSync {
+                inputStream.delegate = self
+                inputStream.schedule(in: io.runLoop, forMode: .default)
+                inputStream.open()
+                self.rxStream = inputStream
+            }
+        }
+
+        print("[FlutterSkylePlugin] Session opened for \(accessory.name)")
     }
 
     func closeSession() {
@@ -234,7 +264,20 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
             return
         }
 
-        // Disconnect C client first so no further FFI sends will succeed.
+        let io = FlutterSkylePlugin.ioThread
+
+        // Stop reading first: waits for a running read on the I/O thread, so no
+        // flutter_skyle_process_data call overlaps the disconnect below.
+        io.performSync {
+            if let inputStream = self.rxStream {
+                inputStream.close()
+                inputStream.remove(from: io.runLoop, forMode: .default)
+                inputStream.delegate = nil
+                self.rxStream = nil
+            }
+        }
+
+        // Disconnect C client so no further FFI sends will succeed.
         if let ptr = clientPtr {
             flutter_skyle_disconnect(ptr)
         }
@@ -244,14 +287,11 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
         // EASession is still alive - guarantees no in-flight stream.write()
         // can run after the EASession is released and the iAP2/USB endpoint
         // is gone (which is what crashes iOS on physical unplug).
-        writer?.onFailure = nil
-        writer?.close()
+        let oldWriter = writer
+        oldWriter?.onFailure = nil
         writer = nil
-
-        if let inputStream = session?.inputStream {
-            inputStream.close()
-            inputStream.remove(from: RunLoop.current, forMode: .default)
-            inputStream.delegate = nil
+        if let oldWriter = oldWriter {
+            io.performSync { oldWriter.close() }
         }
 
         session = nil
@@ -361,27 +401,26 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
 
     // MARK: - StreamDelegate
 
+    // Runs on the stream I/O thread
     public func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
         switch eventCode {
         case Stream.Event.openCompleted:
-            if aStream == session?.inputStream {
+            if aStream === rxStream {
                 print("[FlutterSkylePlugin] Input stream opened")
             }
         case Stream.Event.hasBytesAvailable:
-            if aStream == session?.inputStream {
-                if let inputStream = session?.inputStream {
-                    readAndProcessData(from: inputStream)
-                }
+            if aStream === rxStream, let inputStream = rxStream {
+                readAndProcessData(from: inputStream)
             }
         case Stream.Event.hasSpaceAvailable:
             break
         case Stream.Event.errorOccurred:
             print("[FlutterSkylePlugin] Stream error: \(aStream.streamError?.localizedDescription ?? "unknown")")
-            if aStream === session?.inputStream {
+            if aStream === rxStream {
                 handleTransportFailure(source: aStream, reason: "input stream error")
             }
         case Stream.Event.endEncountered:
-            if aStream === session?.inputStream {
+            if aStream === rxStream {
                 print("[FlutterSkylePlugin] Input stream ended")
                 handleTransportFailure(source: aStream, reason: "input stream ended")
             }
@@ -390,7 +429,7 @@ public class FlutterSkylePlugin: NSObject, FlutterPlugin, StreamDelegate, EAAcce
         }
     }
 
-    /// Read available bytes from input stream and feed to C parser
+    /// Read available bytes from input stream and feed to C parser (stream I/O thread)
     private func readAndProcessData(from inputStream: InputStream) {
         let bufferSize = 4096
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)

@@ -23,6 +23,7 @@
  */
 
 #include "flutter_skyle_bridge_apple.h"
+#include "../../native/fanout/flutter_skyle_recording_fanout.h"
 #include <skylelib/skyle_client.h>
 #include <skylelib/messages/skyle_message_types.h>
 #include <stdlib.h>
@@ -71,6 +72,12 @@ typedef struct {
 
 static skyle_client* g_client = NULL;
 static bridge_context* g_context = NULL;
+
+#if TARGET_OS_IOS
+// flutter_skyle_process_data runs on the plugin's stream I/O thread, destroy on the
+// Dart thread: destroy waits for a running call and keeps later ones out.
+static pthread_mutex_t g_push_rx_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 #if TARGET_OS_OSX
 // Guards the IOKit transport lifecycle: flutter_skyle_configure_iokit_transport
@@ -807,6 +814,9 @@ FLUTTER_SKYLE_EXPORT void flutter_skyle_clear_callbacks(skyle_client* client) {
     // re-register these adapters, so this is safe to do unconditionally.
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
+
+    // iOS recording subscribers (macOS clears them inside flutter_skyle_fanout_clear)
+    flutter_skyle_recording_fanout_clear(client);
 #endif
 
     LOGD("flutter_skyle_clear_callbacks: Callbacks cleared successfully");
@@ -827,16 +837,22 @@ FLUTTER_SKYLE_EXPORT void flutter_skyle_destroy(skyle_client* client) {
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
 
-    // Unregister BEFORE destroying the client so that any in-flight
-    // flutter_skyle_process_data call (iOS EA RunLoop fires on the same main
-    // thread after this returns) sees g_client == NULL and returns early,
-    // preventing a use-after-free into the freed bridge context.
+#if TARGET_OS_IOS
+    pthread_mutex_lock(&g_push_rx_mutex);
+#endif
+    // Unregister BEFORE destroying the client so that any later
+    // flutter_skyle_process_data call (iOS stream I/O thread) sees
+    // g_client == NULL and returns early, preventing a use-after-free into
+    // the freed bridge context.
     unregister_client_context(client);
 
     // Destroy client (this stops background thread and waits for it; it also
     // joins the Skyle Link supervisor first, so the USB ownership callback
     // cannot fire past this point)
     skyle_client_destroy(client);
+#if TARGET_OS_IOS
+    pthread_mutex_unlock(&g_push_rx_mutex);
+#endif
 
 #if TARGET_OS_OSX
     // Drop the ownership registration so a future create/configure cycle
@@ -1068,12 +1084,17 @@ FLUTTER_SKYLE_EXPORT int flutter_skyle_configure_push_transport(skyle_client* cl
 FLUTTER_SKYLE_EXPORT int flutter_skyle_process_data(skyle_client* client,
     const uint8_t* data, uint16_t length) {
     if (!client || !data || length == 0) return -1;
-    // Guard against calls arriving after destroy() unregistered the client.
-    // On iOS the EA RunLoop and Dart both run on the main thread so there is
-    // no concurrency concern; this check is enough to prevent UAF into a
-    // freed bridge context when the EA stream outlives the Dart client.
-    if (g_client == NULL || g_client != client) return -1;
-    return skyle_client_process_received_data(client, data, length);
+    // Called on the plugin's stream I/O thread, not the Dart thread: the mutex
+    // serializes it against destroy(), and the check rejects calls arriving
+    // after destroy() unregistered the client (UAF into a freed bridge context).
+    pthread_mutex_lock(&g_push_rx_mutex);
+    if (g_client == NULL || g_client != client) {
+        pthread_mutex_unlock(&g_push_rx_mutex);
+        return -1;
+    }
+    int result = skyle_client_process_received_data(client, data, length);
+    pthread_mutex_unlock(&g_push_rx_mutex);
+    return result;
 }
 
 FLUTTER_SKYLE_EXPORT int flutter_skyle_tick(skyle_client* client) {

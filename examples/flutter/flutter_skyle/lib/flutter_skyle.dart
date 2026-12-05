@@ -24,7 +24,7 @@
 library;
 
 // Main client API
-export 'src/skyle_client.dart';
+export 'src/skyle_client.dart' hide SkyleClientRecording;
 
 // Data models
 export 'src/models/models.dart';

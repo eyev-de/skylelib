@@ -25,6 +25,8 @@ with an FFI bridge to Dart.
   # - flutter_skyle/Sources/flutter_skyle/OutputStreamManager.swift
   #   flutter_skyle/Sources/flutter_skyle/BoundedQueue.swift
   #     (backpressured async writer + its queue)
+  # - flutter_skyle/Sources/flutter_skyle/StreamIOThread.swift
+  #     (thread whose run loop owns the EASession streams, off the main thread)
   # - flutter_skyle/Sources/flutter_skyle_bridge/include/flutter_skyle_ios.h
   #     (umbrella header for Swift-C interop)
   # - flutter_skyle/Sources/flutter_skyle_bridge/skylelib_unity.c

@@ -8,6 +8,7 @@
  */
 
 #include "flutter_skyle_fanout.h"
+#include "flutter_skyle_recording_fanout.h"
 
 #include <skylelib/messages/skyle_message_types.h>
 
@@ -686,6 +687,9 @@ void flutter_skyle_fanout_clear(skyle_client* client) {
     // these adapters, so this is safe to do unconditionally.
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
+
+    // The recording subscribers (own table, see flutter_skyle_recording_fanout.c) die with the rest.
+    flutter_skyle_recording_fanout_clear(client);
 }
 
 void flutter_skyle_fanout_dispatch_suspend_state(bool suspended, const char* holder) {

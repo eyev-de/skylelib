@@ -98,9 +98,10 @@ add_library(${PLUGIN_NAME} SHARED
   "flutter_skyle_bridge_windows.c"
   "../native/link/flutter_skyle_link_glue.c"    # Skyle Link glue (shared, all platforms)
   "../native/fanout/flutter_skyle_fanout.c"     # Multi-engine callback fan-out (shared, pull-mode platforms)
+  "../native/fanout/flutter_skyle_recording_fanout.c"  # Survey recording subscriber fan-out (shared, all platforms)
 )
 
-set_source_files_properties("flutter_skyle_bridge_windows.c" "../native/link/flutter_skyle_link_glue.c" "../native/fanout/flutter_skyle_fanout.c" PROPERTIES LANGUAGE C)
+set_source_files_properties("flutter_skyle_bridge_windows.c" "../native/link/flutter_skyle_link_glue.c" "../native/fanout/flutter_skyle_fanout.c" "../native/fanout/flutter_skyle_recording_fanout.c" PROPERTIES LANGUAGE C)
 target_compile_features(${PLUGIN_NAME} PRIVATE cxx_std_17)
 set_property(TARGET ${PLUGIN_NAME} PROPERTY C_STANDARD 17)
 set_property(TARGET ${PLUGIN_NAME} PROPERTY C_STANDARD_REQUIRED ON)

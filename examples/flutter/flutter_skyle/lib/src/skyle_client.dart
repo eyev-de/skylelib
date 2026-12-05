@@ -10,6 +10,10 @@ import 'package:flutter/foundation.dart';
 
 import 'ffi/skyle_client_ffi.dart';
 import 'models/models.dart';
+import 'models/recording/recording_data.dart';
+import 'models/recording/recording_status.dart';
+
+part 'skyle_client_recording.dart';
 
 abstract class SkyleGaze {
   Stream<GazesData> get gazeDataStream;
@@ -144,13 +148,18 @@ abstract class SkyleControl {
 /// // Enable gaze streaming
 /// await client.enableGaze(true);
 /// ```
-class SkyleClient implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVideo, SkyleVersion, SkyleCalibration, SkyleFileUpload, SkyleDeviceLogging {
+class SkyleClient
+    implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVideo, SkyleVersion, SkyleCalibration, SkyleFileUpload, SkyleDeviceLogging {
   final SkyleClientFfi _ffi = SkyleClientFfi();
   bool _initialized = false;
   DisplayInfo? _displayInfo;
   HostInfo? _hostInfo;
   TrackingPowerTier? _trackingPowerTier;
   StreamSubscription<ConnectionState>? _stateSub;
+
+  // Survey recording lease: the parameters while a recording is wanted, re-sent every second.
+  Timer? _recordingTimer;
+  ({int intervalMs, int rateHz, int flags})? _recordingParams;
   StreamSubscription<ControlData>? _controlIngestSub;
   final StreamController<ControlData> _controlDataController = StreamController<ControlData>.broadcast();
 
@@ -405,6 +414,8 @@ class SkyleClient implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVid
   Future<void> dispose() async {
     if (!_initialized) return;
 
+    _stopRecordingLease(sendDisable: true);
+
     try {
       // Fan-out engines share the process-wide native client, so an engine's
       // teardown must not stop the shared transport (destroy() below removes
@@ -647,6 +658,74 @@ class SkyleClient implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVid
     if (result != 0) {
       final error = _ffi.getLastError() ?? 'Unknown error';
       throw SkyleException('Enable video failed: $error (code: $result)');
+    }
+  }
+
+  bool get _supportsRecording => _initialized && _ffi.supportsRecording;
+
+  bool get _isRecordingRequested => _recordingParams != null;
+
+  Future<void> _setRecording({
+    required bool enable,
+    int fullFrameIntervalMs = 1000,
+    int eyeDataRateHz = 30,
+    bool syntheticEyeData = false,
+  }) async {
+    _checkInitialized();
+    if (!enable) {
+      _stopRecordingLease(sendDisable: true);
+      return;
+    }
+    if (!_supportsRecording && isReady && !_ffi.isLocalLink) {
+      // The capability comes from a VersionResponse. Desktop and Android heartbeat one every 500 ms; iOS push mode has
+      // no tick, so nothing asks for one after the session opens: ask now (a timeout leaves support unknown = false).
+      try {
+        await _ffi.requestVersion();
+      } catch (_) {}
+    }
+    if (!_supportsRecording) {
+      _log(LogLevel.warning, 'setRecording(enable: true) ignored - the device does not report protocol >= 1.1.0 (or this is a local-link client)');
+      return;
+    }
+
+    _recordingParams = (
+      intervalMs: fullFrameIntervalMs.clamp(0, 0xFFFF),
+      rateHz: eyeDataRateHz.clamp(0, 0xFF),
+      flags: syntheticEyeData ? 1 : 0,
+    );
+    _sendRecordingRequest();
+    _recordingTimer ??= Timer.periodic(const Duration(milliseconds: 1000), (_) => _sendRecordingRequest());
+  }
+
+  void _stopRecordingLease({required bool sendDisable}) {
+    final wasRequested = _recordingParams != null;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    _recordingParams = null;
+    if (sendDisable && wasRequested && _initialized && isReady && _supportsRecording) {
+      try {
+        _ffi.sendRecordingRequest(enable: false, fullFrameIntervalMs: 0, eyeDataRateHz: 0, flags: 0);
+      } catch (e) {
+        _log(LogLevel.warning, 'recording disable failed: $e');
+      }
+    }
+  }
+
+  void _sendRecordingRequest() {
+    final params = _recordingParams;
+    if (params == null || !_initialized || !isReady || !_supportsRecording) return;
+    try {
+      final result = _ffi.sendRecordingRequest(
+        enable: true,
+        fullFrameIntervalMs: params.intervalMs,
+        eyeDataRateHz: params.rateHz,
+        flags: params.flags,
+      );
+      if (result != 0) {
+        _log(LogLevel.warning, 'recording request failed (code $result)');
+      }
+    } catch (e) {
+      _log(LogLevel.warning, 'recording request failed: $e');
     }
   }
 

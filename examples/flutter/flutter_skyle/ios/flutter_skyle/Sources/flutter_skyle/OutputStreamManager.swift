@@ -14,8 +14,8 @@ class OutputStreamManager: NSObject, StreamDelegate {
     set { stateLock.lock(); closedFlag = newValue; stateLock.unlock() }
   }
   private weak var outputStream: OutputStream?
-  // Capture the runloop where streams are scheduled at init so deinit can
-  // unschedule from the correct runloop regardless of which thread releases us.
+  // The runloop the stream is scheduled on (the plugin's stream I/O thread), kept
+  // so close/deinit unschedule from it regardless of which thread releases us.
   private let scheduledRunLoop: RunLoop
 
   /// Called once, on the thread that owns the stream's run loop (never on the
@@ -39,9 +39,10 @@ class OutputStreamManager: NSObject, StreamDelegate {
     return !closedFlag && !failedFlag
   }
 
-  init(outputStream: OutputStream) {
+  /// Must be called on the thread that runs `runLoop`.
+  init(outputStream: OutputStream, runLoop: RunLoop) {
     self.outputStream = outputStream
-    self.scheduledRunLoop = RunLoop.current
+    self.scheduledRunLoop = runLoop
     super.init()
     self.outputStream?.delegate = self
     self.outputStream?.schedule(in: scheduledRunLoop, forMode: .default)
@@ -60,8 +61,8 @@ class OutputStreamManager: NSObject, StreamDelegate {
 
   /// Synchronously stop accepting writes, flush pending buffer, and tear down
   /// the stream. After this returns, no drainBuffer is in flight and no new
-  /// writes will run. Must be called from the same thread that owns the
-  /// session lifecycle (typically main) before releasing the EASession.
+  /// writes will run. Must be called on the thread that runs the scheduled
+  /// runloop, before the EASession is released.
   func close() {
     writeQueue.sync {
       guard !isClosed else { return }

@@ -37,6 +37,7 @@ add_library(flutter_skyle SHARED
     src/main/cpp/jni_bridge.c                # Kotlin JNI bridge
     ../native/link/flutter_skyle_link_glue.c   # Skyle Link glue (shared, all platforms)
     ../native/fanout/flutter_skyle_fanout.c    # Multi-engine callback fan-out (shared, pull-mode platforms)
+    ../native/fanout/flutter_skyle_recording_fanout.c  # Survey recording subscriber fan-out (shared, all platforms)
 )
 
 target_include_directories(flutter_skyle PRIVATE

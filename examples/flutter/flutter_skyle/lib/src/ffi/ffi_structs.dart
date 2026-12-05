@@ -267,6 +267,57 @@ final class SkyleSetTrackingPowerMode extends Struct {
 }
 
 // =============================================================================
+// Survey recording (native/fanout/flutter_skyle_recording_fanout.h)
+// =============================================================================
+
+/// RecordingStatus + host counters, passed by value to the status callback.
+/// Field order and the 80-byte size are ABI shared with flutter_skyle_recording_status.
+final class FlutterSkyleRecordingStatus extends Struct {
+  @Uint64()
+  external int hostBytesComplete;
+  @Uint32()
+  external int eyeSent;
+  @Uint32()
+  external int eyeDropped;
+  @Uint32()
+  external int fullSent;
+  @Uint32()
+  external int fullDropped;
+  @Uint32()
+  external int bytesInWindow;
+  @Uint32()
+  external int hostEyeComplete;
+  @Uint32()
+  external int hostEyeIncomplete;
+  @Uint32()
+  external int hostEyeDropped;
+  @Uint32()
+  external int hostFullComplete;
+  @Uint32()
+  external int hostFullIncomplete;
+  @Uint32()
+  external int hostFullDropped;
+  @Uint32()
+  external int hostChunksInvalid;
+  @Uint32()
+  external int hostChunksIgnored;
+  @Uint32()
+  external int hostPayloadsInvalid;
+  @Uint32()
+  external int hostBacklogDropped;
+  @Uint16()
+  external int fullFrameIntervalMs;
+  @Uint8()
+  external int active;
+  @Uint8()
+  external int stopReason;
+  @Uint8()
+  external int eyeRateHz;
+  @Array(7)
+  external Array<Uint8> reserved;
+}
+
+// =============================================================================
 // Calibration Messages (from calibration_messages.h)
 // =============================================================================
 
