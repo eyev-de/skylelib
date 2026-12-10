@@ -132,6 +132,23 @@ typedef void (*dart_logging_callback)(
 );
 
 /**
+ * DeviceInfo callback - one snapshot of the DeviceInfo stream (0x00F3): OS,
+ * slot, install state with RAUC progress, inventory.
+ * @param payload       Heap-allocated layout-1 payload (big-endian, see
+ *                      skyle_device_info / eap-protocol.md). Dart MUST free it
+ *                      with flutter_skyle_free() after reading.
+ * @param length        Payload length (SKYLE_DEVICE_INFO_LAYOUT1_SIZE)
+ * @param timestamp_ms  Device timestamp (Unix ms) from the EAP message header
+ * @param user_data     User data pointer
+ */
+typedef void (*dart_device_info_callback)(
+    const uint8_t* payload,
+    int32_t length,
+    int64_t timestamp_ms,
+    void* user_data
+);
+
+/**
  * Skyle Link suspension state callback. Present for ABI parity with the Dart
  * FlutterSkyleCallbacks struct; on iOS the Skyle Link supervisor never runs, so
  * suspension events are never delivered - the field exists only so the struct
@@ -204,6 +221,7 @@ typedef struct {
     dart_link_client_callback on_link_client;
     dart_host_state_callback on_host_state;
     dart_calibration_aborted_callback on_calibration_aborted;
+    dart_device_info_callback on_device_info;
 } flutter_skyle_callbacks;
 
 #endif // !TARGET_OS_OSX
@@ -281,6 +299,12 @@ FLUTTER_SKYLE_EXPORT int flutter_skyle_abort_calibration(skyle_client* client);
 FLUTTER_SKYLE_EXPORT int flutter_skyle_collect_calibration_points_at(skyle_client* client, uint8_t index);
 FLUTTER_SKYLE_EXPORT int flutter_skyle_enable_video(skyle_client* client, bool enable);
 FLUTTER_SKYLE_EXPORT int flutter_skyle_enable_logging(skyle_client* client, bool enable);
+
+/**
+ * Enable/disable the DeviceInfo stream (0x00F2). The device answers with a
+ * snapshot via on_device_info and sends one on every change.
+ */
+FLUTTER_SKYLE_EXPORT int flutter_skyle_enable_device_info(skyle_client* client, bool enable);
 FLUTTER_SKYLE_EXPORT int flutter_skyle_upload_file(skyle_client* client, const char* path,
     uint8_t* data, uint32_t data_len, const uint8_t* sha256_hash);
 FLUTTER_SKYLE_EXPORT int flutter_skyle_cancel_upload(skyle_client* client);

@@ -537,6 +537,30 @@ static void on_logging_adapter(skyle_client* client,
     FANOUT_UNLOCK();
 }
 
+/**
+ * DeviceInfo adapter - forwards each snapshot as a heap copy of the layout-1
+ * payload (one copy per subscriber; Dart frees it with flutter_skyle_free).
+ */
+static void on_device_info_adapter(skyle_client* client,
+    const skyle_device_info* info, void* user_data) {
+    (void)client;
+    (void)user_data;
+    if (!info) return;
+
+    uint8_t payload[SKYLE_DEVICE_INFO_LAYOUT1_SIZE];
+    uint16_t len = skyle_build_device_info(info, payload);
+    FANOUT_LOCK();
+    for (int i = 0; i < FLUTTER_SKYLE_MAX_SUBSCRIBERS; i++) {
+        eap_subscriber* sub = &g_subscribers[i];
+        if (sub->handle == 0 || !sub->cbs.on_device_info) continue;
+        uint8_t* copy = (uint8_t*)malloc(len);
+        if (!copy) continue;
+        memcpy(copy, payload, len);
+        sub->cbs.on_device_info(copy, (int32_t)len, info->header.timestamp_ms, sub->cbs.user_data);
+    }
+    FANOUT_UNLOCK();
+}
+
 // =============================================================================
 // Adapter installation
 // =============================================================================
@@ -568,6 +592,12 @@ static int install_core_adapters(skyle_client* client) {
     skyle_result result = skyle_client_set_callbacks(client, &callback_config);
     if (result != SKYLE_OK) {
         LOGE("install_core_adapters: skyle_client_set_callbacks failed (%d)", result);
+        return (int)result;
+    }
+    // DeviceInfo has its own slot outside skyle_callback_config.
+    result = skyle_client_set_device_info_callback(client, on_device_info_adapter, NULL);
+    if (result != SKYLE_OK) {
+        LOGE("install_core_adapters: skyle_client_set_device_info_callback failed (%d)", result);
         return (int)result;
     }
     return 0;
@@ -687,6 +717,7 @@ void flutter_skyle_fanout_clear(skyle_client* client) {
     // these adapters, so this is safe to do unconditionally.
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
+    skyle_client_set_device_info_callback(client, NULL, NULL);
 
     // The recording subscribers (own table, see flutter_skyle_recording_fanout.c) die with the rest.
     flutter_skyle_recording_fanout_clear(client);

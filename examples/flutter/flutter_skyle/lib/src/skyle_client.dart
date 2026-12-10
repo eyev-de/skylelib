@@ -54,6 +54,13 @@ abstract class SkyleDeviceLogging {
   Future<void> enableDeviceLogging(bool enable);
 }
 
+abstract class SkyleDeviceInfoStream {
+  /// DeviceInfo snapshots (OS version, kernel, booted slot, install state with RAUC progress), delivered while the
+  /// stream is enabled via [enableDeviceInfo]: one right after the enable, then one on every change.
+  Stream<SkyleDeviceInfo> get deviceInfoStream;
+  Future<void> enableDeviceInfo(bool enable);
+}
+
 abstract class SkyleControl {
   Stream<ControlData> get controlDataStream;
   Future<void> enableControl(bool enable);
@@ -149,7 +156,7 @@ abstract class SkyleControl {
 /// await client.enableGaze(true);
 /// ```
 class SkyleClient
-    implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVideo, SkyleVersion, SkyleCalibration, SkyleFileUpload, SkyleDeviceLogging {
+    implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVideo, SkyleVersion, SkyleCalibration, SkyleFileUpload, SkyleDeviceLogging, SkyleDeviceInfoStream {
   final SkyleClientFfi _ffi = SkyleClientFfi();
   bool _initialized = false;
   DisplayInfo? _displayInfo;
@@ -226,6 +233,8 @@ class SkyleClient
   /// Only delivered while [enableDeviceLogging] has been turned on.
   @override
   Stream<SkyleLogMessage> get deviceLogStream => _ffi.deviceLogStream;
+  @override
+  Stream<SkyleDeviceInfo> get deviceInfoStream => _ffi.deviceInfoStream;
 
   /// Skyle Link eye-control suspension changes (broadcast). Emits whenever a
   /// client takes or releases the suspension lease (or its connection dies).
@@ -745,6 +754,23 @@ class SkyleClient
     if (result != 0) {
       final error = _ffi.getLastError() ?? 'Unknown error';
       throw SkyleException('Enable device logging failed: $error (code: $result)');
+    }
+  }
+
+  /// Enable or disable the DeviceInfo stream (protocol 1.2.0). The stream ends with the connection: enable it after
+  /// every (re)connect. Firmware before 1.2.0 ignores the request and [deviceInfoStream] stays silent.
+  @override
+  Future<void> enableDeviceInfo(bool enable) async {
+    _checkInitialized();
+    if (!isReady) {
+      _log(LogLevel.warning, 'Not ready to send/receive messages');
+      return;
+    }
+
+    final result = _ffi.enableDeviceInfo(enable);
+    if (result != 0) {
+      final error = _ffi.getLastError() ?? 'Unknown error';
+      throw SkyleException('Enable device info failed: $error (code: $result)');
     }
   }
 

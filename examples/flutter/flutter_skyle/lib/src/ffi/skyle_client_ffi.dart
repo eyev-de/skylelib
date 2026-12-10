@@ -73,6 +73,7 @@ class SkyleClientFfi {
   NativeCallable<DartVideoCallback>? _videoCallable;
   NativeCallable<DartFileStatusCallback>? _fileStatusCallable;
   NativeCallable<DartLoggingCallback>? _loggingCallable;
+  NativeCallable<DartDeviceInfoCallback>? _deviceInfoCallable;
   NativeCallable<DartStateCallback>? _stateCallable;
   NativeCallable<DartErrorCallback>? _errorCallable;
   NativeCallable<DartSuspendStateCallback>? _suspendStateCallable;
@@ -102,6 +103,7 @@ class SkyleClientFfi {
   final _errorController = StreamController<String>.broadcast();
   final _logController = StreamController<SkyleLogMessage>.broadcast();
   final _deviceLogController = StreamController<SkyleLogMessage>.broadcast();
+  final _deviceInfoController = StreamController<SkyleDeviceInfo>.broadcast();
   final _suspensionController = StreamController<SkyleLinkSuspendState>.broadcast();
   final _hostControlController = StreamController<SkyleLinkHostControl>.broadcast();
   final _linkClientController = StreamController<SkyleLinkClientEvent>.broadcast();
@@ -161,6 +163,7 @@ class SkyleClientFfi {
   /// Log lines streamed from the firmware. Distinct from [logStream],
   /// which carries diagnostics emitted by this Dart layer.
   Stream<SkyleLogMessage> get deviceLogStream => _deviceLogController.stream;
+  Stream<SkyleDeviceInfo> get deviceInfoStream => _deviceInfoController.stream;
 
   /// Skyle Link suspension changes. Sources per mode: hub owner - the hub's
   /// SUSPEND_CHANGED events; local-link client - the skyle_link suspend
@@ -324,6 +327,7 @@ class SkyleClientFfi {
     _videoCallable = NativeCallable<DartVideoCallback>.listener(_onVideoCallback);
     _fileStatusCallable = NativeCallable<DartFileStatusCallback>.listener(_onFileStatusCallback);
     _loggingCallable = NativeCallable<DartLoggingCallback>.listener(_onLoggingCallback);
+    _deviceInfoCallable = NativeCallable<DartDeviceInfoCallback>.listener(_onDeviceInfoCallback);
     _stateCallable = NativeCallable<DartStateCallback>.listener(_onStateCallback);
     _errorCallable = NativeCallable<DartErrorCallback>.listener(_onErrorCallback);
     _suspendStateCallable = NativeCallable<DartSuspendStateCallback>.listener(_onSuspendStateCallback);
@@ -353,7 +357,8 @@ class SkyleClientFfi {
       ..onHostControl = _hostControlCallable!.nativeFunction
       ..onLinkClient = _linkClientCallable!.nativeFunction
       ..onHostState = _hostStateCallable!.nativeFunction
-      ..onCalibrationAborted = _calibrationAbortedCallable!.nativeFunction;
+      ..onCalibrationAborted = _calibrationAbortedCallable!.nativeFunction
+      ..onDeviceInfo = _deviceInfoCallable!.nativeFunction;
 
     // Register this instance for callback lookup
     _registerInstance(hashCode, this);
@@ -781,6 +786,7 @@ class SkyleClientFfi {
     _videoCallable?.close();
     _fileStatusCallable?.close();
     _loggingCallable?.close();
+    _deviceInfoCallable?.close();
     _stateCallable?.close();
     _errorCallable?.close();
     _suspendStateCallable?.close();
@@ -800,6 +806,7 @@ class SkyleClientFfi {
     _videoCallable = null;
     _fileStatusCallable = null;
     _loggingCallable = null;
+    _deviceInfoCallable = null;
     _stateCallable = null;
     _errorCallable = null;
     _suspendStateCallable = null;
@@ -820,6 +827,7 @@ class SkyleClientFfi {
     _errorController.close();
     _logController.close();
     _deviceLogController.close();
+    _deviceInfoController.close();
     _suspensionController.close();
     _hostControlController.close();
     _linkClientController.close();
@@ -1099,6 +1107,11 @@ class SkyleClientFfi {
   int enableLogging(bool enable) {
     _checkClient();
     return _bindings!.enableLogging(_clientPtr!, enable);
+  }
+
+  int enableDeviceInfo(bool enable) {
+    _checkClient();
+    return _bindings!.enableDeviceInfo(_clientPtr!, enable);
   }
 
   int uploadFile(Pointer<Uint8> data, int dataLen, String path, Pointer<Uint8> sha256Hash) {
@@ -1456,6 +1469,17 @@ class SkyleClientFfi {
     final lvl = (level >= 0 && level < LogLevel.values.length) ? LogLevel.values[level] : LogLevel.information;
 
     instance._deviceLogController.add(SkyleLogMessage(level: lvl, source: 'device', message: text, timestamp: DateTime.fromMillisecondsSinceEpoch(timestampMs)));
+  }
+
+  static void _onDeviceInfoCallback(Pointer<Uint8> payload, int length, int timestampMs, Pointer<Void> userData) {
+    if (payload.address == 0) return;
+    final bytes = Uint8List.fromList(payload.asTypedList(length));
+    _nativeFree(payload.cast());
+    final instance = _instance;
+    if (instance == null) return;
+
+    final info = SkyleDeviceInfo.parse(bytes, timestamp: DateTime.fromMillisecondsSinceEpoch(timestampMs));
+    if (info != null) instance._deviceInfoController.add(info);
   }
 
   static void _onStateCallback(int state, Pointer<Void> userData) {

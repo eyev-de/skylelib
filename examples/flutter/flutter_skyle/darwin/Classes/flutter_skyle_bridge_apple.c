@@ -221,6 +221,22 @@ static void on_calibration_aborted_adapter(skyle_client* client, void* user_data
     pthread_mutex_unlock(&ctx->callback_mutex);
 }
 
+static void on_device_info_adapter(skyle_client* client, const skyle_device_info* info, void* user_data) {
+    (void)client;
+    bridge_context* ctx = (bridge_context*)user_data;
+    if (!ctx || !info) return;
+
+    pthread_mutex_lock(&ctx->callback_mutex);
+    if (ctx->dart_callbacks.on_device_info) {
+        uint8_t* copy = (uint8_t*)malloc(SKYLE_DEVICE_INFO_LAYOUT1_SIZE);
+        if (copy) {
+            uint16_t len = skyle_build_device_info(info, copy);
+            ctx->dart_callbacks.on_device_info(copy, (int32_t)len, info->header.timestamp_ms, ctx->dart_callbacks.user_data);
+        }
+    }
+    pthread_mutex_unlock(&ctx->callback_mutex);
+}
+
 static void on_calibration_finished_adapter(skyle_client* client, const skyle_finished_calibration* result, void* user_data) {
     (void)client;
     bridge_context* ctx = (bridge_context*)user_data;
@@ -548,6 +564,11 @@ FLUTTER_SKYLE_EXPORT int flutter_skyle_set_callbacks(skyle_client* client, const
         LOGE("flutter_skyle_set_callbacks: skyle_client_set_callbacks failed (%d)", result);
         return (int)result;
     }
+    result = skyle_client_set_device_info_callback(client, on_device_info_adapter, ctx);
+    if (result != SKYLE_OK) {
+        LOGE("flutter_skyle_set_callbacks: skyle_client_set_device_info_callback failed (%d)", result);
+        return (int)result;
+    }
 
     LOGD("flutter_skyle_set_callbacks: Callbacks registered successfully for client %p", client);
     return 0;
@@ -814,6 +835,7 @@ FLUTTER_SKYLE_EXPORT void flutter_skyle_clear_callbacks(skyle_client* client) {
     // re-register these adapters, so this is safe to do unconditionally.
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
+    skyle_client_set_device_info_callback(client, NULL, NULL);
 
     // iOS recording subscribers (macOS clears them inside flutter_skyle_fanout_clear)
     flutter_skyle_recording_fanout_clear(client);
@@ -1021,6 +1043,13 @@ FLUTTER_SKYLE_EXPORT int flutter_skyle_enable_logging(skyle_client* client, bool
     if (!client) return -1;
     skyle_result result = skyle_client_enable_logging(client, enable);
     LOGD("flutter_skyle_enable_logging: %s (%d)", enable ? "enabled" : "disabled", result);
+    return result;
+}
+
+FLUTTER_SKYLE_EXPORT int flutter_skyle_enable_device_info(skyle_client* client, bool enable) {
+    if (!client) return -1;
+    skyle_result result = skyle_client_enable_device_info(client, enable);
+    LOGD("flutter_skyle_enable_device_info: %s (%d)", enable ? "enabled" : "disabled", result);
     return result;
 }
 

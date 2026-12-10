@@ -2,6 +2,8 @@
 /// Optional - you can also use SkyleClient directly without Riverpod
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_skyle/flutter_skyle.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -224,4 +226,38 @@ Stream<SkyleLogMessage> skyleLogStream(Ref ref) {
 Stream<SkyleLogMessage> skyleDeviceLogStream(Ref ref) {
   final client = ref.watch(skyleClientProvider);
   return client.deviceLogStream;
+}
+
+/// DeviceInfo snapshots (OS version, kernel, booted slot, install state with RAUC progress; protocol 1.2.0).
+/// Enables the stream on every link sync (the device ends it with the connection) and emits null when the link is
+/// gone, so a snapshot of the previous connection is never shown as current. Stays silent against older firmware.
+@Riverpod(keepAlive: true)
+Stream<SkyleDeviceInfo?> skyleDeviceInfoStream(Ref ref) {
+  final client = ref.watch(skyleClientProvider);
+  final controller = StreamController<SkyleDeviceInfo?>();
+
+  Future<void> enable() async {
+    try {
+      await client.enableDeviceInfo(true);
+    } catch (_) {
+      // Retried at the next link sync.
+    }
+  }
+
+  final infoSub = client.deviceInfoStream.listen(controller.add);
+  final stateSub = client.stateStream.listen((state) {
+    if (state.isReady) {
+      enable();
+    } else if (!state.isConnected) {
+      controller.add(null);
+    }
+  });
+  if (client.isReady) enable();
+
+  ref.onDispose(() {
+    infoSub.cancel();
+    stateSub.cancel();
+    controller.close();
+  });
+  return controller.stream;
 }

@@ -237,6 +237,23 @@ typedef void (*dart_logging_callback)(
 );
 
 /**
+ * DeviceInfo callback - one snapshot of the DeviceInfo stream (0x00F3): OS,
+ * slot, install state with RAUC progress, inventory.
+ * @param payload       Heap-allocated layout-1 payload (big-endian, see
+ *                      skyle_device_info / eap-protocol.md). Dart MUST free it
+ *                      with flutter_skyle_free() after reading.
+ * @param length        Payload length (SKYLE_DEVICE_INFO_LAYOUT1_SIZE)
+ * @param timestamp_ms  Device timestamp (Unix ms) from the EAP message header
+ * @param user_data     User data pointer
+ */
+typedef void (*dart_device_info_callback)(
+    const uint8_t* payload,
+    int32_t length,
+    int64_t timestamp_ms,
+    void* user_data
+);
+
+/**
  * Skyle Link host-control callback - a HOST_CONTROL command received by the
  * hub this process serves (hub owner only; a local-link client sends, never
  * receives). Fed from the link glue's host-control hook via
@@ -332,6 +349,7 @@ typedef struct {
     dart_link_client_callback on_link_client;      // Skyle Link client presence fan-out (hub owner only)
     dart_host_state_callback on_host_state;        // Skyle Link HOST_STATE fan-out (link client only)
     dart_calibration_aborted_callback on_calibration_aborted;  // Device-initiated AbortCalibration (0x00C1)
+    dart_device_info_callback on_device_info;                  // DeviceInfo stream snapshot (0x00F3)
 } flutter_skyle_callbacks;
 
 /** Maximum number of concurrent callback subscribers (Flutter engines). */

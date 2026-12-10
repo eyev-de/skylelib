@@ -38,6 +38,10 @@ typedef DartFileStatusCallback = Void Function(Uint16 status, Uint16 progress, P
 
 typedef DartLoggingCallback = Void Function(Uint8 level, Pointer<Utf8> message, Int64 timestampMs, Pointer<Void> userData);
 
+// DeviceInfo stream snapshot (0x00F3): `payload` is a heap-allocated copy of the layout-1 payload that Dart must free
+// with flutter_skyle_free.
+typedef DartDeviceInfoCallback = Void Function(Pointer<Uint8> payload, Int32 length, Int64 timestampMs, Pointer<Void> userData);
+
 typedef DartStateCallback = Void Function(Int32 state, Pointer<Void> userData);
 
 typedef DartErrorCallback = Void Function(Pointer<Utf8> errorMessage, Pointer<Void> userData);
@@ -103,6 +107,10 @@ final class FlutterSkyleCallbacks extends Struct {
   // onCalibrationAborted (appended after onHostState - order is ABI): the
   // device aborted the running calibration; fires on every platform.
   external Pointer<NativeFunction<DartCalibrationAbortedCallback>> onCalibrationAborted;
+
+  // onDeviceInfo (appended after onCalibrationAborted - order is ABI): DeviceInfo stream snapshots; fires on every
+  // platform.
+  external Pointer<NativeFunction<DartDeviceInfoCallback>> onDeviceInfo;
 }
 
 // =============================================================================
@@ -326,6 +334,7 @@ class SkyleClientBindings {
   late final FlutterSkyleCollectCalibrationPointsAt? collectCalibrationPointsAt;
   late final FlutterSkyleEnableStream enableVideo;
   late final FlutterSkyleEnableStream enableLogging;
+  late final FlutterSkyleEnableStream enableDeviceInfo;
   late final FlutterSkyleUploadFile uploadFile;
   late final FlutterSkyleCancelUpload cancelUpload;
   // feedUsbData, getPendingWrite, clearPendingWrite REMOVED
@@ -424,6 +433,7 @@ class SkyleClientBindings {
     enableVideo = _dylib.lookup<NativeFunction<FlutterSkyleEnableStreamNative>>('flutter_skyle_enable_video').asFunction();
 
     enableLogging = _dylib.lookup<NativeFunction<FlutterSkyleEnableStreamNative>>('flutter_skyle_enable_logging').asFunction();
+    enableDeviceInfo = _dylib.lookup<NativeFunction<FlutterSkyleEnableStreamNative>>('flutter_skyle_enable_device_info').asFunction();
 
     uploadFile = _dylib.lookup<NativeFunction<FlutterSkyleUploadFileNative>>('flutter_skyle_upload_file').asFunction();
 

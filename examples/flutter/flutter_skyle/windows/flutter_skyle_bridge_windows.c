@@ -538,6 +538,13 @@ int flutter_skyle_enable_logging(skyle_client* client, bool enable) {
     return result;
 }
 
+int flutter_skyle_enable_device_info(skyle_client* client, bool enable) {
+    if (!client) return -1;
+    skyle_result result = skyle_client_enable_device_info(client, enable);
+    LOGD("flutter_skyle_enable_device_info: %s (%d)", enable ? "enabled" : "disabled", result);
+    return result;
+}
+
 int flutter_skyle_get_state(skyle_client* client) {
     if (!client) return -1;
     return (int)skyle_client_get_state(client);

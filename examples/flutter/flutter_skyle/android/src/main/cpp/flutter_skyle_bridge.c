@@ -992,6 +992,16 @@ int flutter_skyle_enable_logging(skyle_client* client, bool enable) {
     return result;
 }
 
+int flutter_skyle_enable_device_info(skyle_client* client, bool enable) {
+    if (!client) {
+        LOGE("flutter_skyle_enable_device_info: client is NULL");
+        return -1;
+    }
+    skyle_result result = skyle_client_enable_device_info(client, enable);
+    LOGD("flutter_skyle_enable_device_info: %s (%d)", enable ? "enabled" : "disabled", result);
+    return result;
+}
+
 // flutter_skyle_feed_usb_data() is NO LONGER NEEDED
 // The C library now calls transport_read() which directly calls Kotlin's read() via JNI
 // No intermediate buffering required

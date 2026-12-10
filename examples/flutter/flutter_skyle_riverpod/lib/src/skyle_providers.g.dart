@@ -1240,3 +1240,54 @@ final class SkyleDeviceLogStreamProvider
 
 String _$skyleDeviceLogStreamHash() =>
     r'05ebe7eafdfa845cc2fa80cb377df37168e5e524';
+
+/// DeviceInfo snapshots (OS version, kernel, booted slot, install state with RAUC progress; protocol 1.2.0).
+/// Enables the stream on every link sync (the device ends it with the connection) and emits null when the link is
+/// gone, so a snapshot of the previous connection is never shown as current. Stays silent against older firmware.
+
+@ProviderFor(skyleDeviceInfoStream)
+final skyleDeviceInfoStreamProvider = SkyleDeviceInfoStreamProvider._();
+
+/// DeviceInfo snapshots (OS version, kernel, booted slot, install state with RAUC progress; protocol 1.2.0).
+/// Enables the stream on every link sync (the device ends it with the connection) and emits null when the link is
+/// gone, so a snapshot of the previous connection is never shown as current. Stays silent against older firmware.
+
+final class SkyleDeviceInfoStreamProvider
+    extends
+        $FunctionalProvider<
+          AsyncValue<SkyleDeviceInfo?>,
+          SkyleDeviceInfo?,
+          Stream<SkyleDeviceInfo?>
+        >
+    with $FutureModifier<SkyleDeviceInfo?>, $StreamProvider<SkyleDeviceInfo?> {
+  /// DeviceInfo snapshots (OS version, kernel, booted slot, install state with RAUC progress; protocol 1.2.0).
+  /// Enables the stream on every link sync (the device ends it with the connection) and emits null when the link is
+  /// gone, so a snapshot of the previous connection is never shown as current. Stays silent against older firmware.
+  SkyleDeviceInfoStreamProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'skyleDeviceInfoStreamProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$skyleDeviceInfoStreamHash();
+
+  @$internal
+  @override
+  $StreamProviderElement<SkyleDeviceInfo?> $createElement(
+    $ProviderPointer pointer,
+  ) => $StreamProviderElement(pointer);
+
+  @override
+  Stream<SkyleDeviceInfo?> create(Ref ref) {
+    return skyleDeviceInfoStream(ref);
+  }
+}
+
+String _$skyleDeviceInfoStreamHash() =>
+    r'313b0ccc4be5cbe122b215f7df78907e160f3401';
