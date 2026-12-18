@@ -254,6 +254,24 @@ typedef void (*dart_device_info_callback)(
 );
 
 /**
+ * Positioning extension callback - the extension tail of one positioning frame
+ * (the bytes after the 384-byte face, see skyle_positioning_extension), delivered
+ * right before on_positioning of the same frame. Dart parses it with the same
+ * length rule as the C parser, so a new field needs no change here.
+ * @param tail          Heap-allocated tail (big-endian); Dart MUST free it with
+ *                      flutter_skyle_free() after reading. NULL when length is 0.
+ * @param length        Tail length (0 = no extension, firmware without it)
+ * @param timestamp_ms  Device timestamp (Unix ms) from the EAP message header
+ * @param user_data     User data pointer
+ */
+typedef void (*dart_positioning_extension_callback)(
+    const uint8_t* tail,
+    int32_t length,
+    int64_t timestamp_ms,
+    void* user_data
+);
+
+/**
  * Skyle Link host-control callback - a HOST_CONTROL command received by the
  * hub this process serves (hub owner only; a local-link client sends, never
  * receives). Fed from the link glue's host-control hook via
@@ -350,6 +368,7 @@ typedef struct {
     dart_host_state_callback on_host_state;        // Skyle Link HOST_STATE fan-out (link client only)
     dart_calibration_aborted_callback on_calibration_aborted;  // Device-initiated AbortCalibration (0x00C1)
     dart_device_info_callback on_device_info;                  // DeviceInfo stream snapshot (0x00F3)
+    dart_positioning_extension_callback on_positioning_extension;  // PositioningExtension of each positioning frame (0x00B1)
 } flutter_skyle_callbacks;
 
 /** Maximum number of concurrent callback subscribers (Flutter engines). */

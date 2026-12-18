@@ -149,6 +149,24 @@ typedef void (*dart_device_info_callback)(
 );
 
 /**
+ * Positioning extension callback - the extension tail of one positioning frame
+ * (the bytes after the 384-byte face, see skyle_positioning_extension), delivered
+ * right before on_positioning of the same frame. Dart parses it with the same
+ * length rule as the C parser, so a new field needs no change here.
+ * @param tail          Heap-allocated tail (big-endian); Dart MUST free it with
+ *                      flutter_skyle_free() after reading. NULL when length is 0.
+ * @param length        Tail length (0 = no extension, firmware without it)
+ * @param timestamp_ms  Device timestamp (Unix ms) from the EAP message header
+ * @param user_data     User data pointer
+ */
+typedef void (*dart_positioning_extension_callback)(
+    const uint8_t* tail,
+    int32_t length,
+    int64_t timestamp_ms,
+    void* user_data
+);
+
+/**
  * Skyle Link suspension state callback. Present for ABI parity with the Dart
  * FlutterSkyleCallbacks struct; on iOS the Skyle Link supervisor never runs, so
  * suspension events are never delivered - the field exists only so the struct
@@ -222,6 +240,7 @@ typedef struct {
     dart_host_state_callback on_host_state;
     dart_calibration_aborted_callback on_calibration_aborted;
     dart_device_info_callback on_device_info;
+    dart_positioning_extension_callback on_positioning_extension;
 } flutter_skyle_callbacks;
 
 #endif // !TARGET_OS_OSX

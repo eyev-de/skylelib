@@ -74,6 +74,7 @@ class SkyleClientFfi {
   NativeCallable<DartFileStatusCallback>? _fileStatusCallable;
   NativeCallable<DartLoggingCallback>? _loggingCallable;
   NativeCallable<DartDeviceInfoCallback>? _deviceInfoCallable;
+  NativeCallable<DartPositioningExtensionCallback>? _positioningExtensionCallable;
   NativeCallable<DartStateCallback>? _stateCallable;
   NativeCallable<DartErrorCallback>? _errorCallable;
   NativeCallable<DartSuspendStateCallback>? _suspendStateCallable;
@@ -104,6 +105,7 @@ class SkyleClientFfi {
   final _logController = StreamController<SkyleLogMessage>.broadcast();
   final _deviceLogController = StreamController<SkyleLogMessage>.broadcast();
   final _deviceInfoController = StreamController<SkyleDeviceInfo>.broadcast();
+  final _positioningExtensionController = StreamController<SkylePositioningExtension>.broadcast();
   final _suspensionController = StreamController<SkyleLinkSuspendState>.broadcast();
   final _hostControlController = StreamController<SkyleLinkHostControl>.broadcast();
   final _linkClientController = StreamController<SkyleLinkClientEvent>.broadcast();
@@ -164,6 +166,7 @@ class SkyleClientFfi {
   /// which carries diagnostics emitted by this Dart layer.
   Stream<SkyleLogMessage> get deviceLogStream => _deviceLogController.stream;
   Stream<SkyleDeviceInfo> get deviceInfoStream => _deviceInfoController.stream;
+  Stream<SkylePositioningExtension> get positioningExtensionStream => _positioningExtensionController.stream;
 
   /// Skyle Link suspension changes. Sources per mode: hub owner - the hub's
   /// SUSPEND_CHANGED events; local-link client - the skyle_link suspend
@@ -328,6 +331,7 @@ class SkyleClientFfi {
     _fileStatusCallable = NativeCallable<DartFileStatusCallback>.listener(_onFileStatusCallback);
     _loggingCallable = NativeCallable<DartLoggingCallback>.listener(_onLoggingCallback);
     _deviceInfoCallable = NativeCallable<DartDeviceInfoCallback>.listener(_onDeviceInfoCallback);
+    _positioningExtensionCallable = NativeCallable<DartPositioningExtensionCallback>.listener(_onPositioningExtensionCallback);
     _stateCallable = NativeCallable<DartStateCallback>.listener(_onStateCallback);
     _errorCallable = NativeCallable<DartErrorCallback>.listener(_onErrorCallback);
     _suspendStateCallable = NativeCallable<DartSuspendStateCallback>.listener(_onSuspendStateCallback);
@@ -358,7 +362,8 @@ class SkyleClientFfi {
       ..onLinkClient = _linkClientCallable!.nativeFunction
       ..onHostState = _hostStateCallable!.nativeFunction
       ..onCalibrationAborted = _calibrationAbortedCallable!.nativeFunction
-      ..onDeviceInfo = _deviceInfoCallable!.nativeFunction;
+      ..onDeviceInfo = _deviceInfoCallable!.nativeFunction
+      ..onPositioningExtension = _positioningExtensionCallable!.nativeFunction;
 
     // Register this instance for callback lookup
     _registerInstance(hashCode, this);
@@ -787,6 +792,7 @@ class SkyleClientFfi {
     _fileStatusCallable?.close();
     _loggingCallable?.close();
     _deviceInfoCallable?.close();
+    _positioningExtensionCallable?.close();
     _stateCallable?.close();
     _errorCallable?.close();
     _suspendStateCallable?.close();
@@ -807,6 +813,7 @@ class SkyleClientFfi {
     _fileStatusCallable = null;
     _loggingCallable = null;
     _deviceInfoCallable = null;
+    _positioningExtensionCallable = null;
     _stateCallable = null;
     _errorCallable = null;
     _suspendStateCallable = null;
@@ -828,6 +835,7 @@ class SkyleClientFfi {
     _logController.close();
     _deviceLogController.close();
     _deviceInfoController.close();
+    _positioningExtensionController.close();
     _suspensionController.close();
     _hostControlController.close();
     _linkClientController.close();
@@ -1481,6 +1489,15 @@ class SkyleClientFfi {
     final info = SkyleDeviceInfo.parse(bytes, timestamp: DateTime.fromMillisecondsSinceEpoch(timestampMs));
     if (info != null) instance._deviceInfoController.add(info);
   }
+
+  static void _onPositioningExtensionCallback(Pointer<Uint8> tail, int length, int timestampMs, Pointer<Void> userData) {
+    final bytes = (tail.address == 0 || length <= 0) ? Uint8List(0) : Uint8List.fromList(tail.asTypedList(length));
+    if (tail.address != 0) _nativeFree(tail.cast());
+    final instance = _instance;
+    if (instance == null) return;
+    instance._positioningExtensionController.add(SkylePositioningExtension.parse(bytes, timestamp: DateTime.fromMillisecondsSinceEpoch(timestampMs)));
+  }
+
 
   static void _onStateCallback(int state, Pointer<Void> userData) {
     final instance = _instance;

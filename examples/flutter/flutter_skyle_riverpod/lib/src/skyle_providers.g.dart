@@ -461,6 +461,60 @@ final class SkylePositioningDataStreamProvider
 String _$skylePositioningDataStreamHash() =>
     r'224238506c6c0cd5715ac6bdca505e4fad97f60f';
 
+/// Stream provider for the positioning extension (glasses and per-eye state), one event right before each positioning frame.
+/// Fields the firmware does not send keep their defaults (unknown, -1): check [SkylePositioningExtension.hasGlasses] and
+/// [SkylePositioningExtension.hasEyeState] before using them.
+
+@ProviderFor(skylePositioningExtensionStream)
+final skylePositioningExtensionStreamProvider =
+    SkylePositioningExtensionStreamProvider._();
+
+/// Stream provider for the positioning extension (glasses and per-eye state), one event right before each positioning frame.
+/// Fields the firmware does not send keep their defaults (unknown, -1): check [SkylePositioningExtension.hasGlasses] and
+/// [SkylePositioningExtension.hasEyeState] before using them.
+
+final class SkylePositioningExtensionStreamProvider
+    extends
+        $FunctionalProvider<
+          AsyncValue<SkylePositioningExtension>,
+          SkylePositioningExtension,
+          Stream<SkylePositioningExtension>
+        >
+    with
+        $FutureModifier<SkylePositioningExtension>,
+        $StreamProvider<SkylePositioningExtension> {
+  /// Stream provider for the positioning extension (glasses and per-eye state), one event right before each positioning frame.
+  /// Fields the firmware does not send keep their defaults (unknown, -1): check [SkylePositioningExtension.hasGlasses] and
+  /// [SkylePositioningExtension.hasEyeState] before using them.
+  SkylePositioningExtensionStreamProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'skylePositioningExtensionStreamProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$skylePositioningExtensionStreamHash();
+
+  @$internal
+  @override
+  $StreamProviderElement<SkylePositioningExtension> $createElement(
+    $ProviderPointer pointer,
+  ) => $StreamProviderElement(pointer);
+
+  @override
+  Stream<SkylePositioningExtension> create(Ref ref) {
+    return skylePositioningExtensionStream(ref);
+  }
+}
+
+String _$skylePositioningExtensionStreamHash() =>
+    r'44e985eb57b5966374c75c77ae75bae3d4a1dd43';
+
 /// Stream provider for video data (raw pixel frames with dimensions)
 
 @ProviderFor(skyleVideoDataStream)

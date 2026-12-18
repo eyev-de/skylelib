@@ -32,8 +32,8 @@ import Foundation
 // NOTE: Xcode caches manifest evaluation. After creating or removing the local
 // copy, re-resolve packages (File > Packages > Reset Package Caches, or
 // `flutter clean`) for the switch to take effect.
-let skylelibVersion = "2.5.0"
-let skylelibChecksum = "f6459e54db6c0f62d549f4f19c24d0bbc64c90e23a6489a0284267595a6763a2"
+let skylelibVersion = "2.6.0"
+let skylelibChecksum = "b6adba86fed39610e06a9ea79ce7690a2cf0d29dcc1859edba09d3fe6abc03dd"
 
 let localXCFrameworkPath = ".skylelib/skylelib.xcframework"
 let hasLocalXCFramework = FileManager.default.fileExists(

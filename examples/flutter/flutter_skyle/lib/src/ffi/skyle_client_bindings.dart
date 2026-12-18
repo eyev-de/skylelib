@@ -42,6 +42,10 @@ typedef DartLoggingCallback = Void Function(Uint8 level, Pointer<Utf8> message, 
 // with flutter_skyle_free.
 typedef DartDeviceInfoCallback = Void Function(Pointer<Uint8> payload, Int32 length, Int64 timestampMs, Pointer<Void> userData);
 
+// Extension tail of one positioning frame (0x00B1, the bytes after the face), right before its positioning callback.
+// `tail` is a heap copy Dart must free with flutter_skyle_free (null when length is 0).
+typedef DartPositioningExtensionCallback = Void Function(Pointer<Uint8> tail, Int32 length, Int64 timestampMs, Pointer<Void> userData);
+
 typedef DartStateCallback = Void Function(Int32 state, Pointer<Void> userData);
 
 typedef DartErrorCallback = Void Function(Pointer<Utf8> errorMessage, Pointer<Void> userData);
@@ -111,6 +115,10 @@ final class FlutterSkyleCallbacks extends Struct {
   // onDeviceInfo (appended after onCalibrationAborted - order is ABI): DeviceInfo stream snapshots; fires on every
   // platform.
   external Pointer<NativeFunction<DartDeviceInfoCallback>> onDeviceInfo;
+
+  // onPositioningExtension (appended after onDeviceInfo - order is ABI): the PositioningExtension (glasses state) of
+  // every positioning frame; fires on every platform.
+  external Pointer<NativeFunction<DartPositioningExtensionCallback>> onPositioningExtension;
 }
 
 // =============================================================================

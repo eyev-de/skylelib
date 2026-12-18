@@ -149,6 +149,28 @@ static void on_positioning_adapter(skyle_client* client, const skyle_positioning
     pthread_mutex_unlock(&ctx->callback_mutex);
 }
 
+static void on_positioning_extension_adapter(skyle_client* client, const skyle_positioning_response* positioning,
+    const skyle_positioning_extension* ext, void* user_data) {
+    (void)client;
+    bridge_context* ctx = (bridge_context*)user_data;
+    if (!ctx || !positioning || !ext) return;
+
+    pthread_mutex_lock(&ctx->callback_mutex);
+    if (ctx->dart_callbacks.on_positioning_extension) {
+        uint8_t tail[SKYLE_POSITIONING_EXT_KNOWN_SIZE];
+        uint16_t len = skyle_build_positioning_extension(ext, tail);
+        uint8_t* copy = NULL;
+        if (len > 0) {
+            copy = (uint8_t*)malloc(len);
+            if (copy) memcpy(copy, tail, len);
+        }
+        if (len == 0 || copy) {
+            ctx->dart_callbacks.on_positioning_extension(copy, (int32_t)len, positioning->header.timestamp_ms, ctx->dart_callbacks.user_data);
+        }
+    }
+    pthread_mutex_unlock(&ctx->callback_mutex);
+}
+
 static void on_version_adapter(skyle_client* client, const skyle_version_response* version, void* user_data) {
     (void)client;
     bridge_context* ctx = (bridge_context*)user_data;
@@ -569,6 +591,11 @@ FLUTTER_SKYLE_EXPORT int flutter_skyle_set_callbacks(skyle_client* client, const
         LOGE("flutter_skyle_set_callbacks: skyle_client_set_device_info_callback failed (%d)", result);
         return (int)result;
     }
+    result = skyle_client_set_positioning_extension_callback(client, on_positioning_extension_adapter, ctx);
+    if (result != SKYLE_OK) {
+        LOGE("flutter_skyle_set_callbacks: skyle_client_set_positioning_extension_callback failed (%d)", result);
+        return (int)result;
+    }
 
     LOGD("flutter_skyle_set_callbacks: Callbacks registered successfully for client %p", client);
     return 0;
@@ -836,6 +863,7 @@ FLUTTER_SKYLE_EXPORT void flutter_skyle_clear_callbacks(skyle_client* client) {
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
     skyle_client_set_device_info_callback(client, NULL, NULL);
+    skyle_client_set_positioning_extension_callback(client, NULL, NULL);
 
     // iOS recording subscribers (macOS clears them inside flutter_skyle_fanout_clear)
     flutter_skyle_recording_fanout_clear(client);

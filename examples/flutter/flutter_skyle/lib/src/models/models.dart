@@ -28,6 +28,7 @@ export 'positioning/eye_data.dart';
 export 'positioning/glints_data.dart';
 export 'positioning/iris_data.dart';
 export 'positioning/feature_data.dart';
+export 'positioning/positioning_extension.dart';
 export 'version/version_data.dart';
 export 'video/video_frame.dart';
 export 'file/file_upload_status.dart';

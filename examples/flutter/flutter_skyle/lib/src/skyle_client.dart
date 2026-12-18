@@ -25,6 +25,12 @@ abstract class SkylePositioning {
   Future<void> enablePositioning(bool enable);
 }
 
+abstract class SkylePositioningExtensionStream {
+  /// The PositioningExtension (glasses and per-eye state) of every positioning frame while [SkylePositioning.enablePositioning] is on,
+  /// emitted right before the frame's [FaceData]. tailLength 0 (glasses unknown) on firmware without the extension.
+  Stream<SkylePositioningExtension> get positioningExtensionStream;
+}
+
 abstract class SkyleVersion {
   Future<VersionData> requestVersion();
 }
@@ -156,7 +162,7 @@ abstract class SkyleControl {
 /// await client.enableGaze(true);
 /// ```
 class SkyleClient
-    implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVideo, SkyleVersion, SkyleCalibration, SkyleFileUpload, SkyleDeviceLogging, SkyleDeviceInfoStream {
+    implements SkyleControl, SkyleGaze, SkylePositioning, SkyleVideo, SkyleVersion, SkyleCalibration, SkyleFileUpload, SkyleDeviceLogging, SkyleDeviceInfoStream, SkylePositioningExtensionStream {
   final SkyleClientFfi _ffi = SkyleClientFfi();
   bool _initialized = false;
   DisplayInfo? _displayInfo;
@@ -196,6 +202,10 @@ class SkyleClient
   /// Stream of positioning data (60 Hz when enabled)
   @override
   Stream<FaceData> get positioningDataStream => _ffi.positioningDataStream;
+
+  /// Glasses and per-eye state per positioning frame, see [SkylePositioningExtensionStream].
+  @override
+  Stream<SkylePositioningExtension> get positioningExtensionStream => _ffi.positioningExtensionStream;
 
   /// Stream of video frames (raw JPEG/MJPEG data)
   @override

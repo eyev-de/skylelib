@@ -92,6 +92,15 @@ Stream<FaceData> skylePositioningDataStream(Ref ref) {
   return client.positioningDataStream;
 }
 
+/// Stream provider for the positioning extension (glasses and per-eye state), one event right before each positioning frame.
+/// Fields the firmware does not send keep their defaults (unknown, -1): check [SkylePositioningExtension.hasGlasses] and
+/// [SkylePositioningExtension.hasEyeState] before using them.
+@Riverpod(keepAlive: true)
+Stream<SkylePositioningExtension> skylePositioningExtensionStream(Ref ref) {
+  final client = ref.watch(skyleClientProvider);
+  return client.positioningExtensionStream;
+}
+
 /// Stream provider for video data (raw pixel frames with dimensions)
 @Riverpod(keepAlive: true)
 Stream<VideoFrame> skyleVideoDataStream(Ref ref) {

@@ -137,6 +137,34 @@ static void on_positioning_adapter(skyle_client* client, const skyle_positioning
 }
 
 /**
+ * Positioning extension adapter - runs right before on_positioning_adapter for the
+ * same frame (same dispatch thread); forwards the tail bytes, one heap copy per
+ * subscriber (Dart frees it with flutter_skyle_free), NULL without a tail.
+ */
+static void on_positioning_extension_adapter(skyle_client* client, const skyle_positioning_response* positioning,
+    const skyle_positioning_extension* ext, void* user_data) {
+    (void)client;
+    (void)user_data;
+    if (!positioning || !ext) return;
+
+    uint8_t tail[SKYLE_POSITIONING_EXT_KNOWN_SIZE];
+    uint16_t len = skyle_build_positioning_extension(ext, tail);
+    FANOUT_LOCK();
+    for (int i = 0; i < FLUTTER_SKYLE_MAX_SUBSCRIBERS; i++) {
+        eap_subscriber* sub = &g_subscribers[i];
+        if (sub->handle == 0 || !sub->cbs.on_positioning_extension) continue;
+        uint8_t* copy = NULL;
+        if (len > 0) {
+            copy = (uint8_t*)malloc(len);
+            if (!copy) continue;
+            memcpy(copy, tail, len);
+        }
+        sub->cbs.on_positioning_extension(copy, (int32_t)len, positioning->header.timestamp_ms, sub->cbs.user_data);
+    }
+    FANOUT_UNLOCK();
+}
+
+/**
  * Version callback adapter - passes skyle_version_response struct directly to Dart
  */
 static void on_version_adapter(skyle_client* client, const skyle_version_response* version, void* user_data) {
@@ -600,6 +628,11 @@ static int install_core_adapters(skyle_client* client) {
         LOGE("install_core_adapters: skyle_client_set_device_info_callback failed (%d)", result);
         return (int)result;
     }
+    result = skyle_client_set_positioning_extension_callback(client, on_positioning_extension_adapter, NULL);
+    if (result != SKYLE_OK) {
+        LOGE("install_core_adapters: skyle_client_set_positioning_extension_callback failed (%d)", result);
+        return (int)result;
+    }
     return 0;
 }
 
@@ -718,6 +751,7 @@ void flutter_skyle_fanout_clear(skyle_client* client) {
     skyle_callback_config empty_config = {0};
     skyle_client_set_callbacks(client, &empty_config);
     skyle_client_set_device_info_callback(client, NULL, NULL);
+    skyle_client_set_positioning_extension_callback(client, NULL, NULL);
 
     // The recording subscribers (own table, see flutter_skyle_recording_fanout.c) die with the rest.
     flutter_skyle_recording_fanout_clear(client);
